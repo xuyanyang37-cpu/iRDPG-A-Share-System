@@ -208,3 +208,24 @@ python examples/import_002600_minutes.py --periods 5 15 --start "2026-01-01 09:3
 分钟数据保存在 `data/002600/minutes/`，每个周期分别输出 CSV、NPZ 和 `minute_manifest.json`。NPZ 含时间戳、OHLCV、成交额（若行情源提供）及因果分钟特征。**分钟数据与日线 market.npz 分开保存**，因为现有 A 股组合环境是日线执行模拟器；分钟数据后续应接入独立的分钟级事件驱动环境，不能直接当成日线数据训练。
 
 **重要数据源限制**：当前 AkShare 东方财富分钟接口通常只返回近期数据：1 分钟线约最近 5 个交易日，5/15/30/60 分钟线约最近 120 个交易日，具体以每次实际返回为准。脚本会打印真实行数和起止时间，不会伪造更早历史。若要多年分钟线回测，需要购买/接入有授权的历史分钟数据源；1 分钟线不复权，且行情源可能对非最新交易日的开盘字段给出 0，使用前必须做质量检查。参考：[AkShare 分钟接口说明](https://github.com/winterswang/akshare_docs/blob/main/apis/stock_zh_a_hist_min_em.txt)。
+
+
+### 分钟级 A 股环境与 iRDPG 训练（新增）
+
+分钟 NPZ 已有独立的事件顺序环境，不会覆盖日线环境：
+
+- `src/irdpg/env/ashare_intraday_env.py`：单股票分钟级长仓/现金环境。决策在当前 bar 收盘后作出，下一 bar 开盘执行，再按下一 bar 收盘估值；支持 T+1、100 股整手、费用、滑点、停牌和涨跌停锁单掩码。
+- `examples/train_002600_intraday_irdpg.py`：读取分钟导入脚本生成的 NPZ，使用训练区 Dual Thrust 轨迹作为 demonstration，按交易日生成 hindsight intraday BC 标签，训练 iRDPG 并进行时间顺序留出测试。
+- `tests/test_ashare_intraday_env.py`：覆盖环境接口、T+1、涨跌停锁单及时间戳校验。
+
+先下载 5 分钟数据，再训练：
+
+```bash
+pip install akshare
+python examples/import_002600_minutes.py --periods 5
+python examples/train_002600_intraday_irdpg.py --data data/002600/minutes/002600_5min.npz --episodes 30
+```
+
+可先用较小训练规模验证流程，例如 `--episodes 5 --demo-episodes 2 --pretrain-updates 5`。输出报告默认写入 `intraday_irdpg_oos.json`。
+
+**研究边界：** 当前分钟级训练示例是单股票、单次时间切分的研究基线；不是全市场多股票分钟组合训练，也不是交易所级撮合。hindsight 标签只在训练区生成，不可用于实时决策。盘口排队、部分成交、集合竞价、成交量冲击、分钟涨跌停价计算和多年分钟数据仍需进一步完善。运行前请检查 NPZ 时间范围、异常价格、缺失 bar 和数据源授权；不能把单次测试结果视为稳定收益证明。
