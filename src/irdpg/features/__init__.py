@@ -1,1 +1,1 @@
-Feature engineering package.
+"""Feature engineering utilities."""
