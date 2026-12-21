@@ -38,8 +38,8 @@ class _Actor(nn.Module):
                         dropout=0.0 if c.num_layers==1 else 0.1)
         self.head=nn.Sequential(nn.Linear(c.hidden_dim,c.hidden_dim),nn.ReLU(),
                                 nn.Linear(c.hidden_dim,c.action_dim))
-    def forward(self,obs,prev_action):
-        h,state=self.gru(torch.cat((obs,prev_action),dim=-1))
+    def forward(self,obs,prev_action,hidden=None):
+        h,state=self.gru(torch.cat((obs,prev_action),dim=-1),hidden)
         return torch.softmax(self.head(h),dim=-1),state
 
 class _Critic(nn.Module):
@@ -65,14 +65,21 @@ class IRDPGAgent:
         self.critic_opt=torch.optim.Adam(self.critic.parameters(),lr=config.critic_lr)
         self.replay=replay or EpisodePrioritizedReplay()
         self.update_steps=0; self.ou_state=np.zeros(config.action_dim,dtype=np.float32)
+        self.actor_hidden=None
 
-    def reset_noise(self): self.ou_state.fill(0.0)
+    def reset_noise(self):
+        self.ou_state.fill(0.0)
+        self.actor_hidden=None
 
     @torch.no_grad()
     def act(self,obs,prev_action,explore=False):
         o=torch.as_tensor(np.asarray(obs),dtype=torch.float32,device=self.device).reshape(1,1,-1)
         p=torch.as_tensor(np.asarray(prev_action),dtype=torch.float32,device=self.device).reshape(1,1,-1)
-        self.actor.eval(); a=self.actor(o,p)[0][0,0].cpu().numpy(); self.actor.train()
+        self.actor.eval()
+        action,self.actor_hidden=self.actor(o,p,self.actor_hidden)
+        self.actor_hidden=self.actor_hidden.detach()
+        a=action[0,0].cpu().numpy()
+        self.actor.train()
         if explore:
             self.ou_state += (self.cfg.ou_theta*(-self.ou_state)+self.cfg.ou_sigma*np.random.randn(self.cfg.action_dim)).astype(np.float32)
             logits=np.log(np.clip(a,1e-8,1.0))+self.ou_state
