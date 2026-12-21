@@ -63,11 +63,15 @@ class EpisodePrioritizedReplay:
             result.append((seq[start:start+sequence_length],self.episodes[int(i)].is_demo))
         return result,weights,idx
 
-    def update_priorities(self,indices,td_errors):
-        for i,e in zip(indices,td_errors):
+    def update_priorities(self,indices,td_errors,actor_gradients=None,lambda0=1.0,epsilon=1e-5):
+        if actor_gradients is None:
+            actor_gradients=np.zeros_like(np.asarray(td_errors,dtype=np.float64))
+        for i,td,grad in zip(indices,td_errors,actor_gradients):
             i=int(i)
             if 0<=i<len(self.episodes):
-                floor=self.demo_priority_floor if self.episodes[i].is_demo else 1e-5
-                p=abs(float(e))+floor
-                self.episodes[i].priority=p
-                self.max_priority=max(self.max_priority,p)
+                # Paper Eq. (10): mean |TD error| + lambda0 * mean |dQ/da|
+                # plus epsilon_D for demonstration episodes.
+                demo_bonus=self.demo_priority_floor if self.episodes[i].is_demo else 0.0
+                p=abs(float(td))+float(lambda0)*abs(float(grad))+demo_bonus+float(epsilon)
+                self.episodes[i].priority=max(p,1e-8)
+                self.max_priority=max(self.max_priority,self.episodes[i].priority)
