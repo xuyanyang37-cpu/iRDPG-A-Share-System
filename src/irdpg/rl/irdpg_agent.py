@@ -87,7 +87,7 @@ class IRDPGAgent:
             logits-=logits.max(); a=np.exp(logits)/np.exp(logits).sum()
         return a.astype(np.float32)
 
-    def update(self,batch_size=16,sequence_length=32):
+    def update(self,batch_size=16,sequence_length=0):
         if len(self.replay.episodes)<2: return None
         samples,weights,indices=self.replay.sample(batch_size,sequence_length)
         pairs=[(j,int(idx),seq) for j,(idx,(seq,_demo)) in enumerate(zip(indices,samples)) if len(seq)>=2]
@@ -112,8 +112,14 @@ class IRDPGAgent:
         W=ten(weights[sample_positions]).view(B,1,1)
         # One-step bootstrap through target recurrent policy and value networks.
         with torch.no_grad():
-            next_a,_=self.actor_target(N,A)
-            next_q,_=self.critic_target(N,A,next_a)
+            # Reconstruct target recurrent history from episode start. For each
+            # transition t, bootstrap from the target Q at the next observation
+            # after replaying [o_0,...,o_t,o_{t+1}] through the target GRUs.
+            ext_obs=torch.cat([O[:,:1,:],N],dim=1)
+            ext_prev=torch.cat([P[:,:1,:],A],dim=1)
+            ext_action,_=self.actor_target(ext_obs,ext_prev)
+            ext_q,_=self.critic_target(ext_obs,ext_prev,ext_action)
+            next_q=ext_q[:,1:,:]
             y=R+self.cfg.gamma*(1.0-D)*next_q
         q,_=self.critic(O,P,A); td=y-q
         critic_loss=(F.smooth_l1_loss(q,y,reduction="none")*M*W).sum()/M.sum().clamp_min(1.0)
