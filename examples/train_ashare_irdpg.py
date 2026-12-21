@@ -105,10 +105,10 @@ def main():
     # Include the final training date as the initial observation; all fills/returns
     # after that point belong strictly to the held-out test period.
     test_env=make_env(data,train_end-1,T,episode_start=0,episode_end=T-train_end,
-                      max_positions=10,max_weight=0.15)
+                      max_positions=min(10,N),max_weight=min(0.15,1.0/max(1,min(10,N))))
     agent_equity=evaluate_policy(agent,test_env)
     baseline_env=make_env(data,train_end-1,T,episode_start=0,episode_end=T-train_end,
-                          max_positions=10,max_weight=0.15)
+                          max_positions=min(10,N),max_weight=min(0.15,1.0/max(1,min(10,N))))
     baseline_equity=evaluate_equal_weight(baseline_env)
     report={"train_end":str(pd.to_datetime(data["dates"][train_end-1])),
             "test_start":str(pd.to_datetime(data["dates"][train_end])),
