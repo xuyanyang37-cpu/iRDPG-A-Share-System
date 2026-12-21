@@ -4,7 +4,7 @@
 
 面向沪深北 A 股的量化研究工程，覆盖数据特征、共享时序编码、组合决策、回测、风险控制、模型候选评估和模拟订单台账。
 
-> **算法与实盘边界：** 当前训练入口是 recurrent-window DDPG 风格基线，包含 GRU + Attention 编码器和集中式 Critic。它不是经过论文逐项复现与实验验证的标准 iRDPG。当前回测为简化周期回测，不是交易所撮合引擎。模拟券商只写本地订单记录，不连接任何真实券商。项目不保证盈利。
+> **算法与实盘边界：** 原 v1.0.1 训练入口是 recurrent-window DDPG 风格基线。新增的 src/irdpg/rl/irdpg_agent.py 是独立的 iRDPG 算法研究实现，包含循环 Actor-Critic、示范行为克隆、可选 Q-filter、目标网络和 episode 优先回放；它尚未完成原论文数据/环境/奖励的逐项复现实验。当前回测为简化周期回测，不是交易所撮合引擎。模拟券商只写本地订单记录，不连接任何真实券商。项目不保证盈利。
 
 ## v1.0.1 内容
 
@@ -95,6 +95,24 @@ pytest -q
 ## 数据源接入路线
 
 优先接入获得授权的券商行情接口。AKShare/Tushare 可作为研究数据补充，但需核实接口字段、更新频率、调用限制和授权范围。五档盘口/逐笔数据通常需要 Level-2 或券商授权。“主力资金流向”属于基于成交数据的估算，不是交易所提供的主力账户身份字段。
+
+## iRDPG 算法实现（新增研究模块）
+
+论文定义的 iRDPG 是 imitative Recurrent Deterministic Policy Gradient，不是 PPO。当前新增文件：
+
+- src/irdpg/rl/irdpg_agent.py：GRU Actor/Critic、target 网络、OU 探索、确定性策略梯度、BC 损失与可选 Q-filter。
+- src/irdpg/rl/irdpg_replay.py：按完整 episode 存储并采样连续序列的优先回放，示范 episode 受保护。
+- src/irdpg/rl/irdpg_trainer.py：先收集专家示范，再进行 off-policy agent rollout 和多次更新。
+- tests/test_irdpg_core.py：CPU 回放与更新冒烟测试。
+
+运行测试：
+
+    pytest -q tests/test_irdpg_core.py
+
+算法论文：Liu et al., “Adaptive Quantitative Trading: An Imitative Deep Reinforcement Learning Approach”, AAAI 2020。
+作者公开代码：https://github.com/nctu-dcs-lab/iRDPG-for-Quantitative-Trading-on-Stock-Index-Futures
+
+重要：这是对核心机制的 PyTorch 重实现和 A 股组合动作接口适配，不是作者原始期货实验的 bit-for-bit 复现。原文 Dual Thrust 专家策略、期货数据、差分夏普奖励、原始撮合环境和超参数协议尚未全部移植。必须完成 A 股专家策略、严格环境、滚动样本外实验和结果对照后，才能称为 A 股实验复现。
 
 ## v1.0.2 后续开发清单
 
