@@ -1,0 +1,42 @@
+"""Generic episode collector/trainer for the iRDPG algorithm.
+
+Environment API: reset()->obs; step(action)->obs,reward,terminated,truncated,info.
+Expert policy: callable(obs, previous_action)->simplex action.
+"""
+import numpy as np
+from .irdpg_replay import IRDPGTransition
+
+def collect_episode(env,agent,expert_policy=None,use_expert=False,explore=True):
+    obs=np.asarray(env.reset(),dtype=np.float32)
+    prev=np.zeros(agent.cfg.action_dim,dtype=np.float32); agent.reset_noise()
+    trajectory=[]; total_reward=0.0
+    while True:
+        has_expert=expert_policy is not None
+        expert=np.asarray(expert_policy(obs,prev),dtype=np.float32) if has_expert else np.zeros(agent.cfg.action_dim,dtype=np.float32)
+        action=expert.copy() if use_expert else agent.act(obs,prev,explore=explore)
+        next_obs,reward,terminated,truncated,info=env.step(action)
+        next_obs=np.asarray(next_obs,dtype=np.float32); done=bool(terminated or truncated)
+        trajectory.append(IRDPGTransition(obs.copy(),prev.copy(),action.copy(),expert.copy(),
+                                          float(reward),next_obs.copy(),done,has_expert))
+        total_reward+=float(reward); obs,prev=next_obs,action
+        if done: break
+    return trajectory,total_reward
+
+def train_irdpg(agent,env,episodes=1000,expert_policy=None,demo_episodes=100,
+                updates_per_episode=20,batch_size=16,sequence_length=32,log_every=10):
+    # Expert warm-up is explicitly stored as demonstration episodes.
+    if expert_policy is not None:
+        for _ in range(demo_episodes):
+            demo,_=collect_episode(env,agent,expert_policy,use_expert=True,explore=False)
+            agent.replay.add_episode(demo,is_demo=True)
+    logs=[]
+    for episode in range(1,episodes+1):
+        rollout,episode_reward=collect_episode(env,agent,expert_policy,False,True)
+        agent.replay.add_episode(rollout,is_demo=False)
+        updates=[x for x in (agent.update(batch_size,sequence_length) for _ in range(updates_per_episode)) if x]
+        row={"episode":episode,"reward":episode_reward}
+        if updates:
+            row.update({k:float(np.mean([m[k] for m in updates])) for k in updates[0]})
+        logs.append(row)
+        if log_every and episode%log_every==0: print(row)
+    return logs
