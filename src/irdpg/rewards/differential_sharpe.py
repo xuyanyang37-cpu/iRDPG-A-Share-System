@@ -11,12 +11,12 @@ class DifferentialSharpeRatio:
     eta: float = 0.01
     epsilon: float = 1e-12
     alpha: float = 0.0
-    beta: float = 1e-8
+    beta: float = 1e-4
     initialized: bool = False
 
     def reset(self):
         self.alpha=0.0
-        self.beta=1e-8
+        self.beta=1e-4
         self.initialized=False
 
     def __call__(self, account_return: float) -> float:
