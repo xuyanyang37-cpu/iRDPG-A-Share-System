@@ -1,0 +1,78 @@
+"""Dual Thrust demonstration policy for OHLCV panels.
+
+Input is long-form pandas data with date,symbol,open,high,low,close.
+Signals at date t use only bars through t-1; today's OHLC is used only to
+simulate whether a previously-known breakout threshold was crossed.
+For A-shares this is long/cash only (no short selling).
+"""
+import numpy as np
+import pandas as pd
+
+def dual_thrust_signals(frame, lookback=20, k1=0.5, k2=0.5):
+    required={"date","symbol","open","high","low","close"}
+    missing=required-set(frame.columns)
+    if missing: raise ValueError(f"Dual Thrust 缺少字段: {sorted(missing)}")
+    x=frame.copy()
+    x["date"]=pd.to_datetime(x["date"])
+    x=x.sort_values(["symbol","date"]).reset_index(drop=True)
+    signals=[]
+    for symbol,g in x.groupby("symbol",sort=False):
+        g=g.copy()
+        prev_close=g["close"].shift(1)
+        hh=g["high"].shift(1).rolling(lookback,min_periods=lookback).max()
+        ll=g["low"].shift(1).rolling(lookback,min_periods=lookback).min()
+        hc=g["close"].shift(1).rolling(lookback,min_periods=lookback).max()
+        lc=g["close"].shift(1).rolling(lookback,min_periods=lookback).min()
+        rng=pd.concat([hh-lc,hc-ll],axis=1).max(axis=1)
+        buy_line=g["open"]+k1*rng
+        sell_line=g["open"]-k2*rng
+        position=0
+        rows=[]
+        for i,row in g.iterrows():
+            buy=float(buy_line.loc[i]) if pd.notna(buy_line.loc[i]) else np.nan
+            sell=float(sell_line.loc[i]) if pd.notna(sell_line.loc[i]) else np.nan
+            if np.isfinite(buy) and np.isfinite(sell):
+                hit_buy=float(row["high"])>=buy
+                hit_sell=float(row["low"])<=sell
+                # If both barriers occur in one OHLC bar, intrabar order is unknown:
+                # conservatively do not open a new position; close an existing one.
+                if position==0 and hit_buy and not hit_sell:
+                    position=1
+                elif position==1 and hit_sell:
+                    position=0
+            rows.append({"date":row["date"],"symbol":symbol,"expert_position":position,
+                         "buy_line":buy,"sell_line":sell})
+        signals.extend(rows)
+    return pd.DataFrame(signals).sort_values(["date","symbol"]).reset_index(drop=True)
+
+def build_dual_thrust_expert_weights(frame, lookback=20, k1=0.5, k2=0.5,
+                                     max_positions=10, max_weight=0.1):
+    sig=dual_thrust_signals(frame,lookback,k1,k2)
+    dates=sorted(sig["date"].unique())
+    symbols=sorted(sig["symbol"].unique())
+    weights=np.zeros((len(dates),len(symbols)+1),dtype=np.float32)
+    weights[:,-1]=1.0
+    for ti,date in enumerate(dates):
+        day=sig[sig.date==date]
+        active=day[day.expert_position>0]["symbol"].tolist()[:max_positions]
+        if active:
+            w=min(float(max_weight),1.0/len(active))
+            weights[ti,:-1]=0.0
+            for symbol in active: weights[ti,symbols.index(symbol)]=w
+            weights[ti,-1]=1.0-w*len(active)
+    return dates,symbols,weights
+
+def hindsight_intraday_expert(open_price,high,low,close):
+    """Paper-style hindsight labels: buy near intraday low, avoid/exit near high.
+
+    These labels intentionally use the completed bar's OHLC and MUST only be
+    used as training targets, never as deployable live features or signals.
+    For long-only A-shares: close near low => full long; close near high => cash;
+    middle-of-range => 50/50. Constant-range bars return neutral 50/50.
+    """
+    high=np.asarray(high,dtype=np.float64); low=np.asarray(low,dtype=np.float64)
+    close=np.asarray(close,dtype=np.float64)
+    span=np.maximum(high-low,1e-12)
+    close_location=np.clip((close-low)/span,0.0,1.0)
+    long_score=1.0-close_location
+    return np.stack([long_score,1.0-long_score],axis=-1).astype(np.float32)
