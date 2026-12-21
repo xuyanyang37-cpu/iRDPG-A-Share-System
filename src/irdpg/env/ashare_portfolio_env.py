@@ -46,7 +46,7 @@ class ASharePortfolioEnv:
         self.index=self.episode_start
         self.cash=self.initial_cash
         self.shares=np.zeros(self.N,dtype=np.int64)
-        self.buy_day=np.full(self.N,-1,dtype=np.int64)
+        self.locked_shares=np.zeros(self.N,dtype=np.int64)
         self.equity=self.initial_cash
         self.peak=self.initial_cash
         self.last_return=0.0
@@ -86,6 +86,8 @@ class ASharePortfolioEnv:
 
     def _execute_next_open(self,target,day):
         op=self.open[day]
+        # Yesterday's purchases become sellable today; today's new buys are locked.
+        self.locked_shares.fill(0)
         valid=np.isfinite(op)&(op>0)&(~self.suspended[day])
         equity_open=self.cash+float(np.dot(self.shares,np.nan_to_num(op,nan=0.0)))
         desired_value=target[:-1]*equity_open
@@ -93,7 +95,7 @@ class ASharePortfolioEnv:
         # Sell first. T+1: shares bought on this same trading day cannot be sold.
         for j in range(self.N):
             if not valid[j] or self.limit_down_locked[day,j]: continue
-            sellable=self.shares[j] if self.buy_day[j]<day else 0
+            sellable=max(0,int(self.shares[j]-self.locked_shares[j]))
             excess=max(0.0,current_value[j]-desired_value[j])
             qty=min(sellable,int(excess/max(op[j]*(1-self.slippage_rate),1e-12)))
             qty=(qty//self.lot_size)*self.lot_size
@@ -101,7 +103,7 @@ class ASharePortfolioEnv:
             px=op[j]*(1-self.slippage_rate); notional=qty*px
             self.cash+=notional-self._fee(notional,True)
             self.shares[j]-=qty
-            if self.shares[j]==0: self.buy_day[j]=-1
+            if self.shares[j]==0: self.locked_shares[j]=0
         # Buy only if not locked at limit-up; lot-size rounding and cash check.
         for j in range(self.N):
             if not valid[j] or self.limit_up_locked[day,j]: continue
@@ -118,7 +120,7 @@ class ASharePortfolioEnv:
             notional=qty*px; fee=self._fee(notional,False)
             self.cash-=notional+fee
             self.shares[j]+=qty
-            self.buy_day[j]=day
+            self.locked_shares[j]+=qty
         return {"cash_after_orders":self.cash}
 
     def step(self,action):
@@ -139,6 +141,6 @@ class ASharePortfolioEnv:
         terminated=self.index>=self.episode_end
         info={"equity":self.equity,"account_return":account_return,"dsr_reward":reward,
               "drawdown":drawdown,"cash":self.cash,"shares":self.shares.copy(),
-              "sellable_shares":np.where(self.buy_day<self.index,self.shares,0),
+              "sellable_shares":self.shares-self.locked_shares,
               "execution_day":self.index,**order_info}
         return self._observation(),float(reward),terminated,False,info
