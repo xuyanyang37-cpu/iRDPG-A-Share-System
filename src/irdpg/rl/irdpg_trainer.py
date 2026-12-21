@@ -30,7 +30,7 @@ def collect_episode(env,agent,expert_policy=None,use_expert=False,explore=True,
 
 def train_irdpg(agent,env,episodes=1000,expert_policy=None,behavior_cloning_policy=None,
                 demo_episodes=100,pretrain_updates=200,updates_per_episode=20,batch_size=16,
-                sequence_length=32,log_every=10):
+                sequence_length=0,log_every=10):
     # Expert warm-up is explicitly stored as demonstration episodes.
     if expert_policy is not None:
         for _ in range(demo_episodes):
@@ -52,3 +52,10 @@ def train_irdpg(agent,env,episodes=1000,expert_policy=None,behavior_cloning_poli
         logs.append(row)
         if log_every and episode%log_every==0: print(row)
     return logs
+
+def indexed_weight_policy(env,weight_matrix):
+    """Create an expert callback aligned to env.index (one row per market date)."""
+    weights=np.asarray(weight_matrix,dtype=np.float32)
+    def policy(observation,previous_action):
+        return weights[env.index].copy()
+    return policy
