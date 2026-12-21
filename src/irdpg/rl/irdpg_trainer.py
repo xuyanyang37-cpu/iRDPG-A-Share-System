@@ -6,14 +6,20 @@ Expert policy: callable(obs, previous_action)->simplex action.
 import numpy as np
 from .irdpg_replay import IRDPGTransition
 
-def collect_episode(env,agent,expert_policy=None,use_expert=False,explore=True):
+def collect_episode(env,agent,expert_policy=None,use_expert=False,explore=True,
+                    behavior_cloning_policy=None):
     obs=np.asarray(env.reset(),dtype=np.float32)
     prev=np.zeros(agent.cfg.action_dim,dtype=np.float32); agent.reset_noise()
     trajectory=[]; total_reward=0.0
     while True:
-        has_expert=expert_policy is not None
-        expert=np.asarray(expert_policy(obs,prev),dtype=np.float32) if has_expert else np.zeros(agent.cfg.action_dim,dtype=np.float32)
-        action=expert.copy() if use_expert else agent.act(obs,prev,explore=explore)
+        # Demonstration policy and hindsight BC labels are separate by design:
+        # Dual Thrust populates the demo buffer; the paper's intraday-greedy
+        # expert supplies BC targets. BC targets must never become live inputs.
+        label_policy=behavior_cloning_policy or expert_policy
+        has_expert=label_policy is not None
+        expert=np.asarray(label_policy(obs,prev),dtype=np.float32) if has_expert else np.zeros(agent.cfg.action_dim,dtype=np.float32)
+        demo_action=np.asarray(expert_policy(obs,prev),dtype=np.float32) if expert_policy is not None else expert
+        action=demo_action.copy() if use_expert else agent.act(obs,prev,explore=explore)
         next_obs,reward,terminated,truncated,info=env.step(action)
         next_obs=np.asarray(next_obs,dtype=np.float32); done=bool(terminated or truncated)
         trajectory.append(IRDPGTransition(obs.copy(),prev.copy(),action.copy(),expert.copy(),
@@ -22,16 +28,19 @@ def collect_episode(env,agent,expert_policy=None,use_expert=False,explore=True):
         if done: break
     return trajectory,total_reward
 
-def train_irdpg(agent,env,episodes=1000,expert_policy=None,demo_episodes=100,
-                updates_per_episode=20,batch_size=16,sequence_length=32,log_every=10):
+def train_irdpg(agent,env,episodes=1000,expert_policy=None,behavior_cloning_policy=None,
+                demo_episodes=100,updates_per_episode=20,batch_size=16,
+                sequence_length=32,log_every=10):
     # Expert warm-up is explicitly stored as demonstration episodes.
     if expert_policy is not None:
         for _ in range(demo_episodes):
-            demo,_=collect_episode(env,agent,expert_policy,use_expert=True,explore=False)
+            demo,_=collect_episode(env,agent,expert_policy,use_expert=True,explore=False,
+                                    behavior_cloning_policy=behavior_cloning_policy)
             agent.replay.add_episode(demo,is_demo=True)
     logs=[]
     for episode in range(1,episodes+1):
-        rollout,episode_reward=collect_episode(env,agent,expert_policy,False,True)
+        rollout,episode_reward=collect_episode(env,agent,expert_policy,False,True,
+                                               behavior_cloning_policy=behavior_cloning_policy)
         agent.replay.add_episode(rollout,is_demo=False)
         updates=[x for x in (agent.update(batch_size,sequence_length) for _ in range(updates_per_episode)) if x]
         row={"episode":episode,"reward":episode_reward}
