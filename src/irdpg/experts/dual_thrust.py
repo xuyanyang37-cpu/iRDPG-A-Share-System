@@ -76,3 +76,33 @@ def hindsight_intraday_expert(open_price,high,low,close):
     close_location=np.clip((close-low)/span,0.0,1.0)
     long_score=1.0-close_location
     return np.stack([long_score,1.0-long_score],axis=-1).astype(np.float32)
+
+def hindsight_portfolio_targets(high,low,close,max_positions=10,max_weight=0.1):
+    """Build long-only portfolio BC labels from completed-bar hindsight OHLC.
+
+    Output shape is [T, N+1], final column is cash. These are training labels
+    only and contain future-within-bar information; never use for live decisions.
+    """
+    high=np.asarray(high,dtype=np.float64); low=np.asarray(low,dtype=np.float64)
+    close=np.asarray(close,dtype=np.float64)
+    if high.shape!=low.shape or high.shape!=close.shape or high.ndim!=2:
+        raise ValueError("high/low/close 必须是相同的 [时间, 股票] 矩阵")
+    location=np.clip((close-low)/np.maximum(high-low,1e-12),0.0,1.0)
+    scores=1.0-location
+    T,N=scores.shape
+    out=np.zeros((T,N+1),dtype=np.float32); out[:,-1]=1.0
+    for t in range(T):
+        valid=np.isfinite(scores[t]) & np.isfinite(close[t]) & (close[t]>0)
+        candidates=np.where(valid)[0]
+        if len(candidates)==0: continue
+        chosen=candidates[np.argsort(scores[t,candidates])[-max_positions:]]
+        raw=np.maximum(scores[t,chosen],0.0)
+        if raw.sum()<=1e-12: continue
+        weights=raw/raw.sum()
+        weights=np.minimum(weights,float(max_weight))
+        total=weights.sum()
+        if total>1.0: weights/=total; total=1.0
+        out[t,:-1]=0.0
+        out[t,chosen]=weights.astype(np.float32)
+        out[t,-1]=1.0-total
+    return out
