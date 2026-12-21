@@ -63,19 +63,24 @@ def build_dual_thrust_expert_weights(frame, lookback=20, k1=0.5, k2=0.5,
     return dates,symbols,weights
 
 def hindsight_intraday_expert(open_price,high,low,close):
-    """Paper-style hindsight labels: buy near intraday low, avoid/exit near high.
+    """Paper-style hindsight intraday greedy labels for one trading session.
 
-    These labels intentionally use the completed bar's OHLC and MUST only be
-    used as training targets, never as deployable live features or signals.
-    For long-only A-shares: close near low => full long; close near high => cash;
-    middle-of-range => 50/50. Constant-range bars return neutral 50/50.
+    The lowest-low bar is labeled long and the highest-high bar short; other
+    bars receive a neutral target. This uses the completed session path and is
+    strictly a training label, never a deployable live signal.
     """
-    high=np.asarray(high,dtype=np.float64); low=np.asarray(low,dtype=np.float64)
-    close=np.asarray(close,dtype=np.float64)
-    span=np.maximum(high-low,1e-12)
-    close_location=np.clip((close-low)/span,0.0,1.0)
-    long_score=1.0-close_location
-    return np.stack([long_score,1.0-long_score],axis=-1).astype(np.float32)
+    high=np.asarray(high,dtype=np.float64).reshape(-1)
+    low=np.asarray(low,dtype=np.float64).reshape(-1)
+    close=np.asarray(close,dtype=np.float64).reshape(-1)
+    if not (high.shape==low.shape==close.shape) or high.size==0:
+        raise ValueError("high/low/close 必须是相同的非空一维序列")
+    labels=np.full((len(close),2),0.5,dtype=np.float32)
+    long_idx=int(np.nanargmin(low))
+    short_idx=int(np.nanargmax(high))
+    labels[long_idx]=[1.0,0.0]
+    if short_idx!=long_idx:
+        labels[short_idx]=[0.0,1.0]
+    return labels
 
 def hindsight_portfolio_targets(high,low,close,max_positions=10,max_weight=0.1):
     """Build long-only portfolio BC labels from completed-bar hindsight OHLC.
