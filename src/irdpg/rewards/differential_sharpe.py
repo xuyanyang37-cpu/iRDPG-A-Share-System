@@ -27,8 +27,8 @@ class DifferentialSharpeRatio:
         reward=(self.beta*da-0.5*self.alpha*db)/(variance**1.5)
         self.alpha += self.eta*da
         self.beta += self.eta*db
-        # Round-off can make the estimated variance slightly negative.
-        self.beta=max(self.beta,self.alpha*self.alpha+self.epsilon)
+        # Keep the exponential moment estimates unchanged; clamp only the
+        # denominator variance above when evaluating the next DSR reward.
         self.initialized=True
         if not math.isfinite(reward):
             return 0.0
