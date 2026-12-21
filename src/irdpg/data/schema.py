@@ -72,7 +72,7 @@ def build_asset_windows(
             group = grouped[symbol]
             history = group.loc[history_dates]
             state_assets.append(history[feature_columns].to_numpy(dtype="float32"))
-            next_returns.append(float(group.loc[next_date, "next_return"]))
+            next_returns.append(float(group.loc[dates[end_idx], "next_return"]))
 
         windows.append(state_assets)
         returns.append(next_returns)
