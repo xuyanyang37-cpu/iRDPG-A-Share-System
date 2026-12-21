@@ -91,7 +91,7 @@ def main():
         # Start from the final in-sample close; first fill is at first OOS open.
         test_env=env_from(data,fit_end-1,test_end,npos,maxw)
         agent_curve=run_policy(agent,test_env)
-        base_env=env_from(data,fit_end-1,test_end,npos,maxw)
+        base_env=env_from(data,fit_end-1,test_end,N,1.0/N)
         baseline_curve=run_equal_weight(base_env)
         folds.append({"fold":fold,"train_end":str(pd.to_datetime(data["dates"][fit_end-1])),
             "test_start":str(pd.to_datetime(data["dates"][fit_end])),
