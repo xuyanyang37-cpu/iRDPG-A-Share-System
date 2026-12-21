@@ -190,3 +190,21 @@ python examples/import_002600.py --period 500 --out-dir data/002600
 - `data/002600/market.npz`：单股票面板，`features=[T,1,8]`，OHLC=[T,1]，可直接作为训练/回测脚本输入。
 
 注意：本仓库不会把第三方行情网站展示的少量网页表格拼成伪完整历史数据；请在可访问行情源的本机运行导入脚本，检查最后交易日和行数后再训练。AkShare 是可选依赖，不影响核心算法测试。
+
+
+### 002600 分钟线导入（1/5/15/30/60 分钟）
+
+```bash
+pip install akshare
+python examples/import_002600_minutes.py --periods 1 5 15 30 60
+```
+
+可单独指定周期和起始时间：
+
+```bash
+python examples/import_002600_minutes.py --periods 5 15 --start "2026-01-01 09:30:00"
+```
+
+分钟数据保存在 `data/002600/minutes/`，每个周期分别输出 CSV、NPZ 和 `minute_manifest.json`。NPZ 含时间戳、OHLCV、成交额（若行情源提供）及因果分钟特征。**分钟数据与日线 market.npz 分开保存**，因为现有 A 股组合环境是日线执行模拟器；分钟数据后续应接入独立的分钟级事件驱动环境，不能直接当成日线数据训练。
+
+**重要数据源限制**：当前 AkShare 东方财富分钟接口通常只返回近期数据：1 分钟线约最近 5 个交易日，5/15/30/60 分钟线约最近 120 个交易日，具体以每次实际返回为准。脚本会打印真实行数和起止时间，不会伪造更早历史。若要多年分钟线回测，需要购买/接入有授权的历史分钟数据源；1 分钟线不复权，且行情源可能对非最新交易日的开盘字段给出 0，使用前必须做质量检查。参考：[AkShare 分钟接口说明](https://github.com/winterswang/akshare_docs/blob/main/apis/stock_zh_a_hist_min_em.txt)。
