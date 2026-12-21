@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.idea/
+.vscode/
+checkpoints/
+data/*.csv
+data/*.parquet
+*.pt
+*.pth
