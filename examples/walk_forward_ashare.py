@@ -35,7 +35,7 @@ def make_teacher_weights(data,fit_end):
     demo[:,-1]=w[:,-1]
     bc=hindsight_portfolio_targets(data["high"][:fit_end],data["low"][:fit_end],
         data["close"][:fit_end],max_positions=min(10,len(symbols)),
-        max_weight=min(.15,1/max(1,min(10,len(symbols))))
+        max_weight=min(.15,1/max(1,min(10,len(symbols)))))
     return demo,bc
 
 def run_policy(agent,env):
