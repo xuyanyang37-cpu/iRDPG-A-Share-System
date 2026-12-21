@@ -1,0 +1,43 @@
+seed: 42
+device: auto
+
+data:
+  sequence_length: 60
+  feature_columns:
+    - ret_1
+    - ret_5
+    - ret_20
+    - volume_z
+    - volatility_20
+    - ma_gap_20
+    - ma_gap_60
+    - turnover
+    - industry_strength
+    - market_return
+
+model:
+  hidden_size: 128
+  attention_heads: 4
+  dropout: 0.10
+  max_assets: 32
+
+portfolio:
+  initial_cash: 1000000
+  max_positions: 10
+  max_weight: 0.15
+  transaction_cost: 0.0015
+  slippage: 0.001
+  risk_penalty: 0.10
+  turnover_penalty: 0.01
+
+training:
+  episodes: 30
+  batch_size: 32
+  replay_capacity: 50000
+  warmup_steps: 500
+  gamma: 0.99
+  tau: 0.005
+  actor_lr: 0.0001
+  critic_lr: 0.0003
+  updates_per_step: 1
+  checkpoint_dir: checkpoints
