@@ -110,7 +110,7 @@ def main():
                       max_positions=min(10,N),max_weight=min(0.15,1.0/max(1,min(10,N))))
     agent_equity=evaluate_policy(agent,test_env)
     baseline_env=make_env(data,train_end-1,T,episode_start=0,episode_end=T-train_end,
-                          max_positions=min(10,N),max_weight=min(0.15,1.0/max(1,min(10,N))))
+                          max_positions=N,max_weight=1.0/N)
     baseline_equity=evaluate_equal_weight(baseline_env)
     report={"train_end":str(pd.to_datetime(data["dates"][train_end-1])),
             "test_start":str(pd.to_datetime(data["dates"][train_end])),
