@@ -29,6 +29,7 @@ class IRDPGConfig:
     grad_clip:float=5.0
     ou_theta:float=0.18
     ou_sigma:float=0.3
+    priority_lambda0:float=1.0
     device:str="cuda" if torch.cuda.is_available() else "cpu"
 
 class _Actor(nn.Module):
@@ -135,7 +136,15 @@ class IRDPGAgent:
             actor_loss_value=float(policy_loss.detach().cpu())
             self._soft_update(self.actor,self.actor_target); self._soft_update(self.critic,self.critic_target)
         td_err=(td.detach().abs()*M).sum((1,2))/M.sum((1,2)).clamp_min(1.0)
-        self.replay.update_priorities(indices,td_err.cpu().numpy())
+        # Paper Eq. (10) also prioritizes episodes with large actor action-gradients.
+        action_for_grad=A.detach().requires_grad_(True)
+        q_for_grad,_=self.critic(O,P,action_for_grad)
+        grad_action=torch.autograd.grad(q_for_grad.sum(),action_for_grad,retain_graph=False,
+                                        create_graph=False,allow_unused=False)[0]
+        grad_mag=(grad_action.abs()*M).sum((1,2))/M.sum((1,2)).clamp_min(1.0)
+        self.replay.update_priorities(indices,td_err.detach().cpu().numpy(),
+                                      grad_mag.detach().cpu().numpy(),
+                                      lambda0=self.cfg.priority_lambda0)
         return {"critic_loss":float(critic_loss.detach().cpu()),"actor_loss":actor_loss_value,
                 "bc_loss":bc_value,"mean_abs_td":float(td_err.mean().cpu())}
 
