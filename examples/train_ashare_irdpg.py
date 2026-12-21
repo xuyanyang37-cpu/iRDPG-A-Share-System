@@ -85,6 +85,8 @@ def main():
     raw=np.load(args.data,allow_pickle=True)
     data={k:raw[k] for k in raw.files}
     T,N,F=data["features"].shape
+    if N>100:
+        raise ValueError("此研究版仅支持预先筛选的最多100只候选股；5000只全市场需先做独立候选排序，不能直接作为Actor动作维度。")
     train_end=int(T*args.train_ratio)
     if train_end<30 or T-train_end<3: raise ValueError("数据太短，无法训练与样本外测试")
     train_env=make_env(data,0,train_end,episode_start=0,episode_end=train_end-1)
