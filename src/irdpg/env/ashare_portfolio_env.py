@@ -141,6 +141,7 @@ class ASharePortfolioEnv:
         terminated=self.index>=self.episode_end
         info={"equity":self.equity,"account_return":account_return,"dsr_reward":reward,
               "drawdown":drawdown,"cash":self.cash,"shares":self.shares.copy(),
+              "target_weights":target.copy(),
               "sellable_shares":self.shares-self.locked_shares,
               "execution_day":self.index,**order_info}
         return self._observation(),float(reward),terminated,False,info
