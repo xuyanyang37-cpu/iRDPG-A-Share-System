@@ -145,7 +145,7 @@ pytest -q
 4. **奖励**：用账户净收益更新指数矩估计，并将 differential Sharpe ratio 作为 RL reward；净收益和 DSR reward 分开记录。
 5. **循环状态**：默认采样完整 episode，从 episode 起点重建 GRU hidden state；若显式传入正的 sequence_length，则只取 episode 前缀以节约内存，不能随机截取中段后假设 hidden state 完整。
 
-论文 BC 的 hindsight 标签依赖已完成 bar 的 OHLC，因此只允许作为训练监督标签，不能作为实时观察特征或上线信号。A 股长仓/现金标签是对期货多空任务的适配，不是论文原动作空间的原样复刻。
+论文 BC 的 hindsight 标签依赖已完成的盘中 bar 序列，因此只允许作为训练监督标签，不能作为实时观察特征或上线信号。hindsight_intraday_expert 可对一个交易时段的分钟 OHLC 序列标记最低价做多/最高价做空；当前日线组合示例使用 hindsight_portfolio_targets，以收盘价在当日高低区间的位置构造长仓/现金代理标签，**这是日线近似，不等于论文分钟级 hindsight 专家**。若要严格复现该 BC 教师，必须提供分钟 OHLCV，并按交易日分组生成盘中标签。A 股长仓/现金标签是对期货多空任务的适配，不是论文原动作空间的原样复刻。
 
 ### A 股日线实验数据格式
 
