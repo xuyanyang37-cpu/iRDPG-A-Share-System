@@ -1,1 +1,1 @@
-Model evolution package.
+"""Model candidate evaluation and promotion utilities."""
