@@ -89,11 +89,15 @@ def main():
         raise ValueError("此研究版仅支持预先筛选的最多100只候选股；5000只全市场需先做独立候选排序，不能直接作为Actor动作维度。")
     train_end=int(T*args.train_ratio)
     if train_end<30 or T-train_end<3: raise ValueError("数据太短，无法训练与样本外测试")
-    train_env=make_env(data,0,train_end,episode_start=0,episode_end=train_end-1)
+    asset_max_weight = 1.0 if N == 1 else min(0.15, 1.0 / min(10, N))
+    asset_max_positions = 1 if N == 1 else min(10, N)
+    train_env=make_env(data,0,train_end,episode_start=0,episode_end=train_end-1,
+                       max_positions=asset_max_positions,max_weight=asset_max_weight)
     demo_weights=build_dual_thrust_weights(data,train_end)
     bc_weights=hindsight_portfolio_targets(data["high"][:train_end],
         data["low"][:train_end],data["close"][:train_end],
-        max_positions=min(10,N),max_weight=min(0.15,1.0/max(1,min(10,N))))
+        max_positions=asset_max_positions,
+        max_weight=asset_max_weight)
     demo_policy=indexed_weight_policy(train_env,demo_weights)
     bc_policy=indexed_weight_policy(train_env,bc_weights)
     obs_dim=train_env.reset().shape[0]
@@ -107,7 +111,7 @@ def main():
     # Include the final training date as the initial observation; all fills/returns
     # after that point belong strictly to the held-out test period.
     test_env=make_env(data,train_end-1,T,episode_start=0,episode_end=T-train_end,
-                      max_positions=min(10,N),max_weight=min(0.15,1.0/max(1,min(10,N))))
+                      max_positions=asset_max_positions,max_weight=asset_max_weight)
     agent_equity=evaluate_policy(agent,test_env)
     baseline_env=make_env(data,train_end-1,T,episode_start=0,episode_end=T-train_end,
                           max_positions=N,max_weight=1.0/N)
