@@ -22,9 +22,10 @@ def collect_episode(env,agent,expert_policy=None,use_expert=False,explore=True,
         action=demo_action.copy() if use_expert else agent.act(obs,prev,explore=explore)
         next_obs,reward,terminated,truncated,info=env.step(action)
         next_obs=np.asarray(next_obs,dtype=np.float32); done=bool(terminated or truncated)
-        trajectory.append(IRDPGTransition(obs.copy(),prev.copy(),action.copy(),expert.copy(),
+        executed_action=np.asarray(info.get("target_weights",info.get("weights",action)),dtype=np.float32)
+        trajectory.append(IRDPGTransition(obs.copy(),prev.copy(),executed_action.copy(),expert.copy(),
                                           float(reward),next_obs.copy(),done,has_expert))
-        total_reward+=float(reward); obs,prev=next_obs,action
+        total_reward+=float(reward); obs,prev=next_obs,executed_action
         if done: break
     return trajectory,total_reward
 
