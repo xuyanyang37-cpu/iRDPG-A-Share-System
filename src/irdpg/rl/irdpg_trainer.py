@@ -29,7 +29,7 @@ def collect_episode(env,agent,expert_policy=None,use_expert=False,explore=True,
     return trajectory,total_reward
 
 def train_irdpg(agent,env,episodes=1000,expert_policy=None,behavior_cloning_policy=None,
-                demo_episodes=100,updates_per_episode=20,batch_size=16,
+                demo_episodes=100,pretrain_updates=200,updates_per_episode=20,batch_size=16,
                 sequence_length=32,log_every=10):
     # Expert warm-up is explicitly stored as demonstration episodes.
     if expert_policy is not None:
@@ -37,6 +37,9 @@ def train_irdpg(agent,env,episodes=1000,expert_policy=None,behavior_cloning_poli
             demo,_=collect_episode(env,agent,expert_policy,use_expert=True,explore=False,
                                     behavior_cloning_policy=behavior_cloning_policy)
             agent.replay.add_episode(demo,is_demo=True)
+        # Paper-style imitation pre-training happens before policy exploration.
+        for _ in range(int(pretrain_updates)):
+            agent.update(batch_size,sequence_length)
     logs=[]
     for episode in range(1,episodes+1):
         rollout,episode_reward=collect_episode(env,agent,expert_policy,False,True,
