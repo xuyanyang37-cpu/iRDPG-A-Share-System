@@ -1,1 +1,1 @@
-Backtesting package.
+"""Backtesting engines and metrics."""
