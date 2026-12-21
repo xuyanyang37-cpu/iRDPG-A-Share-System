@@ -59,8 +59,14 @@ class EpisodePrioritizedReplay:
         result=[]
         for i in idx:
             seq=self.episodes[int(i)].items
-            start=self.rng.randint(0,len(seq)-sequence_length) if len(seq)>sequence_length else 0
-            result.append((seq[start:start+sequence_length],self.episodes[int(i)].is_demo))
+            # The paper samples complete episodes so recurrent hidden state is reconstructed
+            # from the true episode start. A positive sequence_length is an explicit
+            # memory-saving prefix truncation, not a random mid-episode crop.
+            if sequence_length is None or int(sequence_length)<=0:
+                window=seq
+            else:
+                window=seq[:int(sequence_length)]
+            result.append((window,self.episodes[int(i)].is_demo))
         return result,weights,idx
 
     def update_priorities(self,indices,td_errors,actor_gradients=None,lambda0=1.0,epsilon=1e-5):
