@@ -102,8 +102,14 @@ pytest -q
 
 - src/irdpg/rl/irdpg_agent.py：GRU Actor/Critic、target 网络、OU 探索、确定性策略梯度、BC 损失与可选 Q-filter。
 - src/irdpg/rl/irdpg_replay.py：按完整 episode 存储并采样连续序列的优先回放，示范 episode 受保护。
-- src/irdpg/rl/irdpg_trainer.py：先收集专家示范，再进行 off-policy agent rollout 和多次更新。
-- tests/test_irdpg_core.py：CPU 回放与更新冒烟测试。
+- src/irdpg/rl/irdpg_trainer.py：先收集 Dual Thrust 示范并预训练，再进行 off-policy rollout；示范动作与 BC 标签可分离。
+- src/irdpg/rewards/differential_sharpe.py：按论文公式计算差分夏普奖励。
+- src/irdpg/experts/dual_thrust.py：Dual Thrust 长仓/现金示范及仅用于训练标签的 hindsight 专家目标。
+- src/irdpg/env/ashare_portfolio_env.py：A 股日线环境，含 T+1、100 股整手、停牌/涨跌停锁单掩码及费用参数。
+- src/irdpg/evaluation/walk_forward.py：扩展窗口样本外切分和绩效指标。
+- examples/train_ashare_irdpg.py：单次时间切分训练与样本外比较。
+- examples/walk_forward_ashare.py：滚动样本外 iRDPG 与等权再平衡基准比较。
+- tests/test_irdpg_core.py、tests/test_irdpg_research_modules.py、tests/test_ashare_env.py：算法、奖励、专家标签和 A 股环境测试。
 
 运行测试：
 
@@ -127,3 +133,42 @@ pytest -q
 ## 风险提示
 
 先做历史回测，再做模拟盘；未经充分验证不要连接实盘。程序化交易应遵守交易所、券商及所在地法律法规。任何模型都可能亏损。本项目仅供软件开发与量化研究，不构成投资建议。
+
+
+### 论文机制与 A 股适配（研究模块）
+
+论文原版的两类模仿学习信号不是同一个东西：
+
+1. **Demonstration Buffer**：由 Dual Thrust 策略生成完整专家轨迹，先写入 replay，并在智能体探索前进行预训练。
+2. **Behavior Cloning**：论文另外使用 hindsight intraday-greedy 专家标签；当 Q(h, expert) > Q(h, actor) 时才启用 Q-filter BC 损失。训练器将 expert_policy（示范轨迹动作）和 behavior_cloning_policy（BC 监督标签）分开。
+3. **优先级**：按论文 Eq. (10) 使用 episode 平均 TD 误差与 actor 对动作的梯度幅度组合，并对示范 episode 加 epsilon_D bonus；采样使用重要性权重。
+4. **奖励**：用账户净收益更新指数矩估计，并将 differential Sharpe ratio 作为 RL reward；净收益和 DSR reward 分开记录。
+5. **循环状态**：默认采样完整 episode，从 episode 起点重建 GRU hidden state；若显式传入正的 sequence_length，则只取 episode 前缀以节约内存，不能随机截取中段后假设 hidden state 完整。
+
+论文 BC 的 hindsight 标签依赖已完成 bar 的 OHLC，因此只允许作为训练监督标签，不能作为实时观察特征或上线信号。A 股长仓/现金标签是对期货多空任务的适配，不是论文原动作空间的原样复刻。
+
+### A 股日线实验数据格式
+
+准备 market.npz，数组形状：
+
+- dates: [T]，交易日期
+- symbols: [N]，股票代码，顺序必须与价格矩阵列一致
+- features: [T,N,F]，只用当时可获得的数据计算
+- open/high/low/close: [T,N]，未复权、可成交价格
+- 可选 suspended/limit_up_locked/limit_down_locked: [T,N] 布尔矩阵
+
+执行单次时间切分：
+
+    python examples/train_ashare_irdpg.py --data market.npz --episodes 100
+
+执行扩展窗口滚动样本外：
+
+    python examples/walk_forward_ashare.py --data market.npz --min-train-periods 756 --test-periods 126 --step-periods 126
+
+滚动脚本每一折只用测试期之前的数据训练，测试期从前一交易日收盘观察开始，在测试首日开盘执行第一笔模拟调仓。报告对比 iRDPG 与等权再平衡组合。正式研究还应增加现金、买入持有、Dual Thrust、PPO/DDPG 等基准，并使用多个随机种子报告均值和置信区间。
+
+### A 股环境边界
+
+当前 A 股环境为**日线级简化模拟器**，按 close[t] 决策、open[t+1] 执行、close[t+1] 估值。它实现了保守的 T+1、整手、停牌/涨跌停锁单开关和可配置费用，但尚未模拟真实盘口排队、部分成交、集合竞价、盘中临时停牌、ST/退市制度细节、公司行为现金分红/配股、行业动态成分和冲击成本模型。涨跌停锁单掩码必须由 point-in-time 交易规则和真实行情数据预先计算，不能简单用固定 10% 覆盖所有股票。
+
+**不要将这个环境称为交易所级撮合引擎。** 它适合先做算法验证和回测框架开发，不适合直接连接实盘。
