@@ -82,10 +82,11 @@ class IRDPGAgent:
     def update(self,batch_size=16,sequence_length=32):
         if len(self.replay.episodes)<2: return None
         samples,weights,indices=self.replay.sample(batch_size,sequence_length)
-        pairs=[(idx,seq) for idx,(seq,_demo) in zip(indices,samples) if len(seq)>=2]
+        pairs=[(j,int(idx),seq) for j,(idx,(seq,_demo)) in enumerate(zip(indices,samples)) if len(seq)>=2]
         if not pairs: return None
-        indices=np.asarray([x[0] for x in pairs],dtype=np.int64)
-        seqs=[x[1] for x in pairs]
+        sample_positions=[x[0] for x in pairs]
+        indices=np.asarray([x[1] for x in pairs],dtype=np.int64)
+        seqs=[x[2] for x in pairs]
         B=len(seqs); T=max(len(s) for s in seqs); od=self.cfg.obs_dim; ad=self.cfg.action_dim
         obs=np.zeros((B,T,od),np.float32); prev=np.zeros((B,T,ad),np.float32)
         act=np.zeros((B,T,ad),np.float32); expert=np.zeros((B,T,ad),np.float32)
@@ -100,7 +101,7 @@ class IRDPGAgent:
                 expert_mask[b,t,0]=float(tr.has_expert)
         def ten(x): return torch.as_tensor(x,dtype=torch.float32,device=self.device)
         O,P,A,E,R,N,D,M,EM=map(ten,(obs,prev,act,expert,rew,nxt,done,mask,expert_mask))
-        W=ten(weights[:B]).view(B,1,1)
+        W=ten(weights[sample_positions]).view(B,1,1)
         # One-step bootstrap through target recurrent policy and value networks.
         with torch.no_grad():
             next_a,_=self.actor_target(N,A)
