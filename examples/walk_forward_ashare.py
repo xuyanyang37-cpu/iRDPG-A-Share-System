@@ -71,6 +71,8 @@ def main():
     args=ap.parse_args()
     raw=np.load(args.data,allow_pickle=True); data={k:raw[k] for k in raw.files}
     T,N,F=data["features"].shape
+    if N>100:
+        raise ValueError("此研究版仅支持预先筛选的最多100只候选股；5000只全市场需先做独立候选排序，不能直接作为Actor动作维度。")
     folds=[]; test_start=args.min_train_periods; fold=0
     npos=min(10,N); maxw=min(.15,1.0/max(1,npos))
     while test_start+args.test_periods<=T:
