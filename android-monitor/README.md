@@ -1,32 +1,26 @@
 # iRDPG Stock Monitor Android
 
-Android Studio project for a fully on-device analysis client. Java + Android SDK; market quotes require internet, while analysis and notifications run locally.
+Java Android app. Quotes use the internet; model inference and SQLite history run locally on the phone.
+
+## First implementation
+- Eastmoney quote adapter for a seven-stock watchlist.
+- APK assets contains `model_weights.json`; `LocalModel` loads it and performs local softmax classification.
+- SQLite stores quote snapshots on device.
+- XML screen shows model status, quote results and local history count.
+- Foreground service polls approximately every 60 seconds and sends a large-drop alert.
+
+## Critical model disclosure
+The packaged `0.1-demo` parameters are demonstration/initialization values, **not trained on real A-share data**. This proves the model-asset loading and on-device inference path only. It is not the iRDPG reinforcement-learning actor and must not be used as a buy/sell signal. The model metadata explicitly sets `is_trained=false`.
+
+To train the small baseline classifier, prepare a time-ordered labeled CSV with columns `change_pct,intraday_range_pct,volume_ratio,label` (0=weak, 1=neutral, 2=strong), then run:
+```bash
+pip install numpy
+python tools/train_baseline.py labeled_quotes.csv app/src/main/assets/model_weights.json
+```
+Only replace the packaged weights after chronological train/validation/test evaluation and checking for data leakage. This baseline is separate from the paper's iRDPG algorithm.
 
 ## Build
+Open this folder in Android Studio with JDK 17. GitHub Actions builds a debug APK on pushes.
 
-Open `android-monitor/` in Android Studio (JDK 17, Android Gradle Plugin 8.7.3), or run:
-
-```bash
-gradle assembleDebug
-```
-
-The GitHub Actions workflow builds a debug APK on push and uploads it as `iRDPG-StockMonitor-debug`.
-
-## First version scope
-
-- Watchlist: 002600, 002642, 002017, 603178, 002724, 002583, 000525.
-- Eastmoney quote endpoint adapter (unofficial public endpoint; availability and terms may change).
-- Local transparent rule-based alerts and foreground monitoring service.
-- ONNX Runtime Android dependency is included for future locally packaged trained models.
-
-## Important model status
-
-This commit does **not** contain trained ONNX weights and does not claim to be a trained iRDPG model. `DecisionEngine` is an explainable baseline rule engine. A real iRDPG actor requires training, validation, feature normalization metadata, and export of verified weights before it can be used for inference.
-
-## Android background limits
-
-The app requests a foreground data-sync service and displays an ongoing notification. Android/OEM battery management, network restrictions, force-stop, and reboot behavior can still interrupt monitoring. Configure battery usage to unrestricted and allow notifications/autostart where supported. This version does not guarantee exact 60-second polling under all conditions.
-
-## Safety
-
-Signals are research alerts, not personalized investment advice or automatic orders. Validate data quality, trading calendar, corporate actions, and out-of-sample performance before relying on any signal.
+## Limitations
+Eastmoney's endpoint is unofficial and may change, rate-limit, or fail depending on network region. No guarantee of exact one-minute polling: Android background limits, battery management, force-stop, and Android 15 data-sync service time limits can interrupt it. Seven stocks only; no full-market feed, five-level order book, verified main-fund flow, sector rotation, or trading execution. The app is research-only.
