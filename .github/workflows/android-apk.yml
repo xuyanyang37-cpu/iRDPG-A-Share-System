@@ -1,4 +1,9 @@
 name: Train iRDPG model and build Android APK
+
+concurrency:
+  group: irdpg-android-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     paths:
