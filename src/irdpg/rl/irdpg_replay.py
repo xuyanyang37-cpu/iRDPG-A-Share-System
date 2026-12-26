@@ -59,13 +59,15 @@ class EpisodePrioritizedReplay:
         result=[]
         for i in idx:
             seq=self.episodes[int(i)].items
-            # The paper samples complete episodes so recurrent hidden state is reconstructed
-            # from the true episode start. A positive sequence_length is an explicit
-            # memory-saving prefix truncation, not a random mid-episode crop.
-            if sequence_length is None or int(sequence_length)<=0:
+            # The reference replay samples contiguous trajectory windows. The
+            # observation itself contains the preceding market lookback window,
+            # so the recurrent hidden state can be reset at this sampled boundary.
+            if sequence_length is None or int(sequence_length)<=0 or len(seq)<=int(sequence_length):
                 window=seq
             else:
-                window=seq[:int(sequence_length)]
+                width=int(sequence_length)
+                start=self.rng.randrange(0,len(seq)-width+1)
+                window=seq[start:start+width]
             result.append((window,self.episodes[int(i)].is_demo))
         return result,weights,idx
 
