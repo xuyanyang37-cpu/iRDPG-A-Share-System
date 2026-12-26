@@ -136,12 +136,27 @@ class SequenceWindowEnv:
         return np.stack(self.window).astype(np.float32),reward,terminated,truncated,info
 
 
-def make_env(base,X,start,end):
+def make_env(base,X,start,end,limit_rate=0.10):
+    # 002600 按主板 10% 涨跌幅计算近似封板掩码。仅凭 OHLCV 无法还原排队量，
+    # 因此只标记整根 5 分钟 K 线价格被限制在涨/跌停价附近的情况。
+    work=base.copy()
+    work["_day"]=pd.to_datetime(work.datetime).dt.strftime("%Y-%m-%d")
+    daily_close=work.groupby("_day",sort=True).close.last()
+    previous_close=daily_close.shift(1)
+    prev=work["_day"].map(previous_close).to_numpy(dtype=np.float64)
+    up=np.round(prev*(1.0+limit_rate)+1e-8,2)
+    down=np.round(prev*(1.0-limit_rate)+1e-8,2)
+    op=work.open.to_numpy(dtype=np.float64)
+    hi=work.high.to_numpy(dtype=np.float64)
+    lo=work.low.to_numpy(dtype=np.float64)
+    up_locked=np.isfinite(up)&(op>=up-0.005)&(lo>=up-0.005)
+    down_locked=np.isfinite(down)&(op<=down+0.005)&(hi<=down+0.005)
     raw=AShareIntradayEnv(features=X[start:end],timestamps=base.datetime.iloc[start:end].dt.strftime("%Y-%m-%d %H:%M:%S").to_numpy(),
         open_price=base.open.iloc[start:end].to_numpy(),high_price=base.high.iloc[start:end].to_numpy(),
         low_price=base.low.iloc[start:end].to_numpy(),close_price=base.close.iloc[start:end].to_numpy(),
-        volume=base.volume.iloc[start:end].to_numpy(),initial_cash=100000,max_weight=1.0,
-        episode_start=0,episode_end=end-start-1)
+        volume=base.volume.iloc[start:end].to_numpy(),
+        limit_up_locked=up_locked[start:end],limit_down_locked=down_locked[start:end],
+        initial_cash=100000,max_weight=1.0,episode_start=0,episode_end=end-start-1)
     return SequenceWindowEnv(raw,sequence_length=15)
 
 def weights_for(frame, bc=False):
@@ -234,7 +249,7 @@ def main():
         "device":str(agent.device),"oos_metrics":performance_metrics(curve),
         "training_log":logs[-10:],
         "data_limitations":"AkShare/Eastmoney minute history is range-limited and may not provide 1m data over the same span as 5/15/30/60m. Backward-asof alignment uses only available past rows; missing raw features are zero-filled before train-only normalization and each timeframe has an explicit availability mask. No historical Level-2/order-book/tick/fund-flow/sector/fundamental data is fabricated.",
-        "execution_limitations":"Simplified single-stock intraday simulator; not exchange-grade matching, no queue position/partial fills/market impact. Research only."}
+        "execution_limitations":"Simplified single-stock intraday simulator; limit-lock masks are inferred from OHLC and 10% limit rate for 002600, not official limit-price metadata or queue position. No partial fills/market impact. Research only."}
     with open(out/"oos_report.json","w",encoding="utf-8") as f: json.dump(report,f,ensure_ascii=False,indent=2)
     # Export recurrent actor with explicit hidden state for mobile ONNX Runtime integration.
     actor=ActorExport(agent.rnn.cpu().eval(),agent.actor.cpu().eval())
