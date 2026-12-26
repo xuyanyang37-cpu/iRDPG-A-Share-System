@@ -170,6 +170,7 @@ def main():
     ap.add_argument("--episodes",type=int,default=30)
     ap.add_argument("--demo-episodes",type=int,default=5)
     ap.add_argument("--pretrain-updates",type=int,default=30)
+    ap.add_argument("--hidden-dim",type=int,default=512,help="增强版 GRU 隐藏维度；512 对应约 10 MB 的移动端 Actor ONNX")
     ap.add_argument("--seed",type=int,default=42)
     ap.add_argument("--out",default="training-output/irdpg")
     ap.add_argument("--data-dir",default="data/002600/minutes")
@@ -202,7 +203,7 @@ def main():
     env=make_env(base,X,0,split)
     def policy(weights):
         return lambda obs,prev: weights[env.index].copy()
-    cfg=IRDPGConfig(obs_dim=X.shape[1]+4,action_dim=2,hidden_dim=128,num_layers=2,
+    cfg=IRDPGConfig(obs_dim=X.shape[1]+4,action_dim=2,hidden_dim=a.hidden_dim,num_layers=2,
         actor_lr=1e-4,critic_lr=1e-4,rnn_lr=1e-4,behavior_cloning=True,q_filter=True,
         lambda_policy=0.7,device="cuda" if torch.cuda.is_available() else "cpu")
     agent=IRDPGAgent(cfg)
@@ -213,7 +214,11 @@ def main():
     # OOS environment begins at the final train bar; first fill is in the test segment.
     test_env=make_env(base,X,split-1,len(base))
     curve=evaluate(agent,test_env)
-    report={"algorithm":"iRDPG","symbol":a.symbol,"execution_clock":"5min",
+    actor_parameter_count=sum(p.numel() for p in list(agent.rnn.parameters())+list(agent.actor.parameters()))
+    report={"algorithm":"iRDPG","model_profile":"original_iRDPG_GRU_actor_critic_enhanced_capacity",
+        "rnn_mode":"GRU","num_layers":cfg.num_layers,"hidden_dim":cfg.hidden_dim,
+        "mobile_actor_parameter_count":actor_parameter_count,"target_mobile_onnx_size_mb":10.0,
+        "symbol":a.symbol,"execution_clock":"5min",
         "input_periods_minutes":[1,5,15,30,60],"feature_names":feature_names,
         "bars_aligned":len(base),"train_bars":split,"test_bars":len(base)-split,
         "train_start":str(base.datetime.iloc[0]),"train_end":str(base.datetime.iloc[split-1]),
@@ -239,7 +244,11 @@ def main():
     np.savez_compressed(out/"normalization.npz",mean=mean,scale=scale)
     with open(out/"normalization.json","w",encoding="utf-8") as f:
         json.dump({"mean":mean.tolist(),"scale":scale.tolist()},f,ensure_ascii=False,indent=2)
-    manifest={"model":"iRDPG recurrent Actor","version":"0.2.0","symbol":a.symbol,
+    onnx_size_bytes=(out/"irdpg_actor.onnx").stat().st_size
+    manifest={"model":"iRDPG recurrent Actor","version":"2.0.0","model_profile":"original_iRDPG_GRU_enhanced_capacity",
+        "rnn_mode":"GRU","mobile_actor_parameter_count":actor_parameter_count,
+        "onnx_size_bytes":onnx_size_bytes,"onnx_size_mb":round(onnx_size_bytes/1_000_000,3),
+        "target_onnx_size_mb":10.0,"symbol":a.symbol,
         "obs_dim":cfg.obs_dim,"feature_dim":X.shape[1],"account_state_dim":4,
         "action_dim":2,"hidden_dim":cfg.hidden_dim,"num_layers":cfg.num_layers,
         "sequence_length":15,"onnx_inputs":["observation","hidden_in"],
