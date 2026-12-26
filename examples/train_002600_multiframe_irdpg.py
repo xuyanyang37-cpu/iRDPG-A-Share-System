@@ -130,6 +130,7 @@ def weights_for(frame, bc=False):
 
 @torch.no_grad()
 def evaluate(agent,env):
+    agent.eval()
     obs=env.reset(); prev=np.zeros(agent.cfg.action_dim,np.float32); agent.reset_noise()
     equity=[env.equity]
     while True:
@@ -137,6 +138,7 @@ def evaluate(agent,env):
         obs,_,term,trunc,info=env.step(action)
         equity.append(float(info["equity"])); prev=action
         if term or trunc: break
+    agent.train()
     return np.asarray(equity)
 
 class ActorExport(torch.nn.Module):
