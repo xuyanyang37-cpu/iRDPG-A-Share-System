@@ -29,19 +29,49 @@ def fetch_period(symbol, period, start, end, data_dir):
         if not frame.empty:
             print(f"[DATA] 使用本地缓存 {cached} rows={len(frame)}",flush=True)
             return frame
-    import akshare as ak
+    # First try the documented Eastmoney history K-line endpoint directly;
+    # then fall back to AkShare's wrapper. This avoids coupling training to
+    # AkShare's internal request defaults and preserves the exact returned range.
+    import requests
+    market="1" if str(symbol).startswith(("6","9")) else "0"
+    url="https://push2his.eastmoney.com/api/qt/stock/kline/get"
+    params={
+        "secid":f"{market}.{symbol}","fields1":"f1,f2,f3,f4,f5,f6",
+        "fields2":"f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
+        "klt":str(period),"fqt":"0",
+        "beg":pd.Timestamp(start).strftime("%Y%m%d"),
+        "end":pd.Timestamp(end).strftime("%Y%m%d"),
+        "lmt":"10000","ut":"fa5fd1943c7b386f172d6893dbfba10b",
+    }
+    headers={"User-Agent":"Mozilla/5.0","Referer":"https://quote.eastmoney.com/"}
+    direct_error=None
     try:
-        raw=ak.stock_zh_a_hist_min_em(symbol=symbol, period=str(period),
-                                      start_date=start, end_date=end, adjust="")
+        response=requests.get(url,params=params,headers=headers,timeout=20)
+        response.raise_for_status()
+        payload=response.json()
+        rows=(payload.get("data") or {}).get("klines") or []
+        if rows:
+            parsed=[row.split(",") for row in rows]
+            raw=pd.DataFrame(parsed,columns=[
+                "datetime","open","close","high","low","volume","amount",
+                "amplitude","pct_change","change","turnover"])
+            return canonicalize(raw)
+        direct_error=f"Eastmoney 返回空数据: {payload}"
+    except Exception as exc:
+        direct_error=str(exc)
+    try:
+        import akshare as ak
+        raw=ak.stock_zh_a_hist_min_em(symbol=symbol,period=str(period),
+                                      start_date=start,end_date=end,adjust="")
+        if raw is not None and not raw.empty:
+            return canonicalize(raw)
     except Exception as exc:
         raise RuntimeError(
-            f"{period}分钟行情下载失败：{exc}。可先在可访问行情源的电脑运行 "
-            f"examples/import_002600_minutes.py --periods 1 5 15 30 60，"
-            f"再把 data/002600/minutes 下的 CSV 放入仓库或训练目录。"
+            f"{period}分钟行情下载失败。直连接口错误：{direct_error}；AkShare错误：{exc}。"
+            f"可先在可访问行情源的电脑运行 examples/import_002600_minutes.py "
+            f"--periods 1 5 15 30 60，再把 data/002600/minutes 下的 CSV 放入训练目录。"
         ) from exc
-    if raw is None or raw.empty:
-        raise RuntimeError(f"{period}分钟行情为空")
-    return canonicalize(raw)
+    raise RuntimeError(f"{period}分钟行情为空；直连接口错误：{direct_error}")
 
 def period_frame(frame, period):
     f=frame.copy()
