@@ -263,12 +263,14 @@ def main():
           "hidden_out":{1:"batch"}},opset_version=17)
     agent.save(out/"irdpg_checkpoint.pt")
     np.savez_compressed(out/"normalization.npz",mean=mean,scale=scale)
+    with open(out/"normalization.json","w",encoding="utf-8") as f:
+        json.dump({"mean":mean.tolist(),"scale":scale.tolist()},f,ensure_ascii=False,indent=2)
     manifest={"model":"iRDPG recurrent Actor","version":"0.2.0","symbol":a.symbol,
         "obs_dim":cfg.obs_dim,"feature_dim":X.shape[1],"account_state_dim":4,
         "action_dim":2,"hidden_dim":cfg.hidden_dim,"num_layers":cfg.num_layers,
         "sequence_length":15,"onnx_inputs":["observation","hidden_in"],
         "onnx_outputs":["portfolio_action","hidden_out"],
-        "feature_names":feature_names,"normalization":"normalization.npz",
+        "feature_names":feature_names,"normalization":"normalization.json",
         "onnx":"irdpg_actor.onnx","checkpoint":"irdpg_checkpoint.pt",
         "oos_report":"oos_report.json","mobile_runtime":"ONNX Runtime; input is [batch,15,obs_dim] plus GRU hidden state [2,batch,128]"}
     with open(out/"model_manifest.json","w",encoding="utf-8") as f: json.dump(manifest,f,ensure_ascii=False,indent=2)
