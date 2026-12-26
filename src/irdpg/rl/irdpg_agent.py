@@ -1,8 +1,8 @@
-"""Imitative Recurrent Deterministic Policy Gradient (iRDPG).
+"""Reference-shaped recurrent iRDPG agent adapted for A-share long/cash actions.
 
-This implements the central paper mechanisms: recurrent deterministic actor-critic,
-target networks, OU exploration, expert demonstration cloning, optional Q-filter,
-and prioritized episode replay. Actions are simplex portfolio weights.
+The reference architecture uses a recurrent state encoder shared by the actor and
+critic, separate target RNN/actor/critic networks, OU exploration, episodic
+prioritized replay, behavior cloning and an optional Q-filter.
 """
 from dataclasses import dataclass
 import copy
@@ -12,161 +12,300 @@ from torch import nn
 import torch.nn.functional as F
 from .irdpg_replay import EpisodePrioritizedReplay
 
+
 @dataclass
 class IRDPGConfig:
-    obs_dim:int
-    action_dim:int
-    hidden_dim:int=128
-    num_layers:int=2
-    gamma:float=0.95
-    tau:float=0.002
-    actor_lr:float=1e-4
-    critic_lr:float=1e-4
-    lambda_policy:float=0.7
-    behavior_cloning:bool=True
-    q_filter:bool=False
-    actor_update_freq:int=3
-    grad_clip:float=5.0
-    ou_theta:float=0.18
-    ou_sigma:float=0.3
-    priority_lambda0:float=1.0
-    device:str="cuda" if torch.cuda.is_available() else "cpu"
+    obs_dim: int
+    action_dim: int
+    hidden_dim: int = 128
+    num_layers: int = 2
+    gamma: float = 0.95
+    tau: float = 0.002
+    actor_lr: float = 1e-4
+    critic_lr: float = 1e-4
+    rnn_lr: float = 1e-4
+    lambda_policy: float = 0.7
+    behavior_cloning: bool = True
+    q_filter: bool = False
+    actor_update_freq: int = 3
+    grad_clip: float = 5.0
+    ou_theta: float = 0.15
+    ou_sigma: float = 0.2
+    priority_lambda0: float = 50.0
+    device: str = "cuda" if torch.cuda.is_available() else "cpu"
+
+
+def _fanin_init(layer):
+    bound = 1.0 / np.sqrt(layer.weight.data.size(1))
+    nn.init.uniform_(layer.weight.data, -bound, bound)
+    if layer.bias is not None:
+        nn.init.uniform_(layer.bias.data, -bound, bound)
+
+
+class _RNNEncoder(nn.Module):
+    """Reference RNN encoder; hidden state is shared by actor and critic."""
+    def __init__(self, cfg):
+        super().__init__()
+        self.gru = nn.GRU(
+            input_size=cfg.obs_dim,
+            hidden_size=cfg.hidden_dim,
+            num_layers=cfg.num_layers,
+            batch_first=True,
+            bidirectional=False,
+            dropout=0.3 if cfg.num_layers > 1 else 0.0,
+        )
+
+    def forward(self, observations, hidden=None):
+        sequence, next_hidden = self.gru(observations, hidden)
+        return sequence, next_hidden
+
 
 class _Actor(nn.Module):
-    def __init__(self,c):
+    """Original actor MLP: RNN hidden -> 256 -> 64 -> 32 -> action."""
+    def __init__(self, cfg):
         super().__init__()
-        self.gru=nn.GRU(c.obs_dim+c.action_dim,c.hidden_dim,c.num_layers,batch_first=True,
-                        dropout=0.0 if c.num_layers==1 else 0.1)
-        self.head=nn.Sequential(nn.Linear(c.hidden_dim,c.hidden_dim),nn.ReLU(),
-                                nn.Linear(c.hidden_dim,c.action_dim))
-    def forward(self,obs,prev_action,hidden=None):
-        h,state=self.gru(torch.cat((obs,prev_action),dim=-1),hidden)
-        return torch.softmax(self.head(h),dim=-1),state
+        self.fc1 = nn.Linear(cfg.hidden_dim, 256)
+        self.fc2 = nn.Linear(256, 64)
+        self.fc3 = nn.Linear(64, 32)
+        self.fc4 = nn.Linear(32, cfg.action_dim)
+        for layer in (self.fc1, self.fc2, self.fc3):
+            _fanin_init(layer)
+        nn.init.uniform_(self.fc4.weight.data, -0.005, 0.005)
+        nn.init.zeros_(self.fc4.bias.data)
+
+    def forward(self, features):
+        x = F.relu(self.fc1(features))
+        x = F.relu(self.fc2(x))
+        x = F.relu(self.fc3(x))
+        return torch.softmax(self.fc4(x), dim=-1)
+
 
 class _Critic(nn.Module):
-    def __init__(self,c):
+    """Original state/action two-stream critic MLP."""
+    def __init__(self, cfg):
         super().__init__()
-        self.gru=nn.GRU(c.obs_dim+c.action_dim,c.hidden_dim,c.num_layers,batch_first=True,
-                        dropout=0.0 if c.num_layers==1 else 0.1)
-        self.head=nn.Sequential(nn.Linear(c.hidden_dim+c.action_dim,c.hidden_dim),nn.ReLU(),
-                                nn.Linear(c.hidden_dim,c.hidden_dim//2),nn.ReLU(),
-                                nn.Linear(c.hidden_dim//2,1))
-    def forward(self,obs,prev_action,action):
-        h,state=self.gru(torch.cat((obs,prev_action),dim=-1))
-        return self.head(torch.cat((h,action),dim=-1)),state
+        self.fc1h = nn.Linear(cfg.hidden_dim, 256)
+        self.fc1a = nn.Linear(cfg.action_dim, 256)
+        self.fc2 = nn.Linear(256, 64)
+        self.fc3 = nn.Linear(64, 32)
+        self.fc4 = nn.Linear(32, 1)
+        for layer in (self.fc1h, self.fc1a, self.fc2, self.fc3):
+            _fanin_init(layer)
+        nn.init.uniform_(self.fc4.weight.data, -0.005, 0.005)
+        nn.init.zeros_(self.fc4.bias.data)
+
+    def forward(self, features, actions):
+        h = self.fc1h(features)
+        a = self.fc1a(actions)
+        x = F.relu(h + a)
+        x = F.relu(self.fc2(x))
+        x = F.relu(self.fc3(x))
+        return self.fc4(x)
+
 
 class IRDPGAgent:
-    def __init__(self,config:IRDPGConfig,replay=None):
-        self.cfg=config; self.device=torch.device(config.device)
-        self.actor=_Actor(config).to(self.device); self.critic=_Critic(config).to(self.device)
-        self.actor_target=copy.deepcopy(self.actor).eval(); self.critic_target=copy.deepcopy(self.critic).eval()
-        for p in self.actor_target.parameters(): p.requires_grad_(False)
-        for p in self.critic_target.parameters(): p.requires_grad_(False)
-        self.actor_opt=torch.optim.Adam(self.actor.parameters(),lr=config.actor_lr)
-        self.critic_opt=torch.optim.Adam(self.critic.parameters(),lr=config.critic_lr)
-        self.replay=replay or EpisodePrioritizedReplay()
-        self.update_steps=0; self.ou_state=np.zeros(config.action_dim,dtype=np.float32)
-        self.actor_hidden=None
+    def __init__(self, config: IRDPGConfig, replay=None):
+        self.cfg = config
+        self.device = torch.device(config.device)
+        self.rnn = _RNNEncoder(config).to(self.device)
+        self.actor = _Actor(config).to(self.device)
+        self.critic = _Critic(config).to(self.device)
+        self.rnn_target = copy.deepcopy(self.rnn).eval()
+        self.actor_target = copy.deepcopy(self.actor).eval()
+        self.critic_target = copy.deepcopy(self.critic).eval()
+        for module in (self.rnn_target, self.actor_target, self.critic_target):
+            for parameter in module.parameters():
+                parameter.requires_grad_(False)
+        self.rnn_opt = torch.optim.Adam(self.rnn.parameters(), lr=config.rnn_lr, betas=(0.3, 0.9))
+        self.actor_opt = torch.optim.Adam(self.actor.parameters(), lr=config.actor_lr, betas=(0.3, 0.9))
+        self.critic_opt = torch.optim.Adam(self.critic.parameters(), lr=config.critic_lr, betas=(0.3, 0.9))
+        self.replay = replay or EpisodePrioritizedReplay()
+        self.update_steps = 0
+        self.ou_state = np.zeros(config.action_dim, dtype=np.float32)
+        self.rnn_hidden = None
 
     def reset_noise(self):
         self.ou_state.fill(0.0)
-        self.actor_hidden=None
+        self.rnn_hidden = None
 
     @torch.no_grad()
-    def act(self,obs,prev_action,explore=False):
-        o=torch.as_tensor(np.asarray(obs),dtype=torch.float32,device=self.device).reshape(1,1,-1)
-        p=torch.as_tensor(np.asarray(prev_action),dtype=torch.float32,device=self.device).reshape(1,1,-1)
-        self.actor.eval()
-        action,self.actor_hidden=self.actor(o,p,self.actor_hidden)
-        self.actor_hidden=self.actor_hidden.detach()
-        a=action[0,0].cpu().numpy()
-        self.actor.train()
+    def act(self, obs, prev_action=None, explore=False):
+        x = np.asarray(obs, dtype=np.float32)
+        if x.ndim == 1:
+            x = x.reshape(1, 1, -1)
+        elif x.ndim == 2:
+            x = x.reshape(1, x.shape[0], x.shape[1])
+        else:
+            raise ValueError("观测必须为 [特征] 或 [序列,特征]")
+        tensor = torch.as_tensor(x, dtype=torch.float32, device=self.device)
+        _, self.rnn_hidden = self.rnn(tensor, self.rnn_hidden)
+        self.rnn_hidden = self.rnn_hidden.detach()
+        action = self.actor(self.rnn_hidden[-1])[0].cpu().numpy()
         if explore:
-            self.ou_state += (self.cfg.ou_theta*(-self.ou_state)+self.cfg.ou_sigma*np.random.randn(self.cfg.action_dim)).astype(np.float32)
-            logits=np.log(np.clip(a,1e-8,1.0))+self.ou_state
-            logits-=logits.max(); a=np.exp(logits)/np.exp(logits).sum()
-        return a.astype(np.float32)
+            self.ou_state += (
+                self.cfg.ou_theta * (-self.ou_state)
+                + self.cfg.ou_sigma * np.random.randn(self.cfg.action_dim)
+            ).astype(np.float32)
+            noisy = action + self.ou_state
+            noisy -= noisy.max()
+            noisy = np.exp(noisy)
+            action = noisy / max(float(noisy.sum()), 1e-12)
+        return action.astype(np.float32)
 
-    def update(self,batch_size=16,sequence_length=0):
-        if len(self.replay.episodes)<2: return None
-        samples,weights,indices=self.replay.sample(batch_size,sequence_length)
-        pairs=[(j,int(idx),seq) for j,(idx,(seq,_demo)) in enumerate(zip(indices,samples)) if len(seq)>=2]
-        if not pairs: return None
-        sample_positions=[x[0] for x in pairs]
-        indices=np.asarray([x[1] for x in pairs],dtype=np.int64)
-        seqs=[x[2] for x in pairs]
-        B=len(seqs); T=max(len(s) for s in seqs); od=self.cfg.obs_dim; ad=self.cfg.action_dim
-        obs=np.zeros((B,T,od),np.float32); prev=np.zeros((B,T,ad),np.float32)
-        act=np.zeros((B,T,ad),np.float32); expert=np.zeros((B,T,ad),np.float32)
-        rew=np.zeros((B,T,1),np.float32); nxt=np.zeros((B,T,od),np.float32)
-        done=np.ones((B,T,1),np.float32); mask=np.zeros((B,T,1),np.float32)
-        expert_mask=np.zeros((B,T,1),np.float32)
-        for b,seq in enumerate(seqs):
-            for t,tr in enumerate(seq):
-                obs[b,t]=tr.obs; prev[b,t]=tr.prev_action; act[b,t]=tr.action
-                expert[b,t]=tr.expert_action; rew[b,t,0]=tr.reward; nxt[b,t]=tr.next_obs
-                done[b,t,0]=float(tr.done); mask[b,t,0]=1.0
-                expert_mask[b,t,0]=float(tr.has_expert)
-        def ten(x): return torch.as_tensor(x,dtype=torch.float32,device=self.device)
-        O,P,A,E,R,N,D,M,EM=map(ten,(obs,prev,act,expert,rew,nxt,done,mask,expert_mask))
-        W=ten(weights[sample_positions]).view(B,1,1)
-        # One-step bootstrap through target recurrent policy and value networks.
+    def _soft_update(self, source, target):
         with torch.no_grad():
-            # Reconstruct target recurrent history from episode start. For each
-            # transition t, bootstrap from the target Q at the next observation
-            # after replaying [o_0,...,o_t,o_{t+1}] through the target GRUs.
-            ext_obs=torch.cat([O[:,:1,:],N],dim=1)
-            ext_prev=torch.cat([P[:,:1,:],A],dim=1)
-            ext_action,_=self.actor_target(ext_obs,ext_prev)
-            ext_q,_=self.critic_target(ext_obs,ext_prev,ext_action)
-            next_q=ext_q[:,1:,:]
-            y=R+self.cfg.gamma*(1.0-D)*next_q
-        q,_=self.critic(O,P,A); td=y-q
-        critic_loss=(F.smooth_l1_loss(q,y,reduction="none")*M*W).sum()/M.sum().clamp_min(1.0)
-        self.critic_opt.zero_grad(set_to_none=True); critic_loss.backward()
-        nn.utils.clip_grad_norm_(self.critic.parameters(),self.cfg.grad_clip); self.critic_opt.step()
-        self.update_steps+=1; actor_loss_value=0.0; bc_value=0.0
-        if self.update_steps%self.cfg.actor_update_freq==0:
-            policy_a,_=self.actor(O,P); q_policy,_=self.critic(O,P,policy_a)
-            policy_loss=-(q_policy*M).sum()/M.sum().clamp_min(1.0)
-            total=policy_loss
-            if self.cfg.behavior_cloning and EM.sum().item()>0:
-                q_expert,_=self.critic(O,P,E)
-                bc=((policy_a-E)**2).sum(dim=-1,keepdim=True)*EM
-                if self.cfg.q_filter: bc=bc*(q_expert>q_policy).float().detach()
-                bc_loss=(bc*M*W).sum()/(M*EM).sum().clamp_min(1.0)
-                total=self.cfg.lambda_policy*policy_loss+(1.0-self.cfg.lambda_policy)*bc_loss
-                bc_value=float(bc_loss.detach().cpu())
-            self.actor_opt.zero_grad(set_to_none=True); total.backward()
-            nn.utils.clip_grad_norm_(self.actor.parameters(),self.cfg.grad_clip); self.actor_opt.step()
-            actor_loss_value=float(policy_loss.detach().cpu())
-            self._soft_update(self.actor,self.actor_target); self._soft_update(self.critic,self.critic_target)
-        td_err=(td.detach().abs()*M).sum((1,2))/M.sum((1,2)).clamp_min(1.0)
-        # Paper Eq. (10) also prioritizes episodes with large actor action-gradients.
-        action_for_grad=A.detach().requires_grad_(True)
-        q_for_grad,_=self.critic(O,P,action_for_grad)
-        grad_action=torch.autograd.grad(q_for_grad.sum(),action_for_grad,retain_graph=False,
-                                        create_graph=False,allow_unused=False)[0]
-        grad_mag=(grad_action.abs()*M).sum((1,2))/M.sum((1,2)).clamp_min(1.0)
-        self.replay.update_priorities(indices,td_err.detach().cpu().numpy(),
-                                      grad_mag.detach().cpu().numpy(),
-                                      lambda0=self.cfg.priority_lambda0)
-        return {"critic_loss":float(critic_loss.detach().cpu()),"actor_loss":actor_loss_value,
-                "bc_loss":bc_value,"mean_abs_td":float(td_err.mean().cpu())}
+            for parameter, target_parameter in zip(source.parameters(), target.parameters()):
+                target_parameter.data.mul_(1.0 - self.cfg.tau).add_(parameter.data, alpha=self.cfg.tau)
 
-    def _soft_update(self,source,target):
+    def update(self, batch_size=16, sequence_length=0):
+        if len(self.replay.episodes) < 2:
+            return None
+        samples, weights, indices = self.replay.sample(batch_size, sequence_length)
+        samples = [(i, seq) for i, (seq, _is_demo) in enumerate(samples) if len(seq) >= 2]
+        if not samples:
+            return None
+        sample_positions = [x[0] for x in samples]
+        seqs = [x[1] for x in samples]
+        batch = len(seqs)
+        steps = max(len(seq) for seq in seqs)
+        first_obs = np.asarray(seqs[0][0].obs, dtype=np.float32)
+        if first_obs.ndim == 1:
+            first_obs = first_obs.reshape(1, -1)
+        window, feature_dim = first_obs.shape
+        action_dim = self.cfg.action_dim
+
+        obs = np.zeros((batch, steps, window, feature_dim), dtype=np.float32)
+        next_obs = np.zeros_like(obs)
+        actions = np.zeros((batch, steps, action_dim), dtype=np.float32)
+        experts = np.zeros_like(actions)
+        rewards = np.zeros((batch, steps, 1), dtype=np.float32)
+        dones = np.ones((batch, steps, 1), dtype=np.float32)
+        mask = np.zeros((batch, steps, 1), dtype=np.float32)
+
+        for b, seq in enumerate(seqs):
+            for t, transition in enumerate(seq):
+                current = np.asarray(transition.obs, dtype=np.float32)
+                nxt = np.asarray(transition.next_obs, dtype=np.float32)
+                if current.ndim == 1:
+                    current = current.reshape(1, -1)
+                if nxt.ndim == 1:
+                    nxt = nxt.reshape(1, -1)
+                if current.shape != (window, feature_dim) or nxt.shape != (window, feature_dim):
+                    raise ValueError("同一 replay batch 的观测窗口形状必须一致")
+                obs[b, t] = current
+                next_obs[b, t] = nxt
+                actions[b, t] = transition.action
+                experts[b, t] = transition.expert_action
+                rewards[b, t, 0] = transition.reward
+                dones[b, t, 0] = float(transition.done)
+                mask[b, t, 0] = 1.0
+
+        def tensor(value):
+            return torch.as_tensor(value, dtype=torch.float32, device=self.device)
+
+        O, N = tensor(obs), tensor(next_obs)
+        A, E = tensor(actions), tensor(experts)
+        R, D, M = tensor(rewards), tensor(dones), tensor(mask)
+        W = tensor(np.asarray(weights)[sample_positions]).view(batch, 1, 1)
+
+        # Each replay transition carries a fixed 15-bar observation window,
+        # matching the reference's sequence input. Hidden state starts at zero
+        # for each sampled window during optimization.
+        flat_o = O.reshape(batch * steps, window, feature_dim)
+        flat_n = N.reshape(batch * steps, window, feature_dim)
+        current_sequence, current_hidden = self.rnn(flat_o)
+        current_features = current_hidden[-1].reshape(batch, steps, self.cfg.hidden_dim)
         with torch.no_grad():
-            for p,tp in zip(source.parameters(),target.parameters()):
-                tp.data.mul_(1.0-self.cfg.tau).add_(p.data,alpha=self.cfg.tau)
+            _, next_hidden = self.rnn_target(flat_n)
+            next_features = next_hidden[-1].reshape(batch, steps, self.cfg.hidden_dim)
+            next_actions = self.actor_target(next_features)
+            next_q = self.critic_target(next_features, next_actions)
+            target_q = R + self.cfg.gamma * (1.0 - D) * next_q
 
-    def save(self,path):
-        torch.save({"config":self.cfg.__dict__,"actor":self.actor.state_dict(),"critic":self.critic.state_dict(),
-                    "actor_target":self.actor_target.state_dict(),"critic_target":self.critic_target.state_dict(),
-                    "actor_opt":self.actor_opt.state_dict(),"critic_opt":self.critic_opt.state_dict()},path)
+        current_q = self.critic(current_features, A)
+        td = target_q - current_q
+        critic_loss = (F.smooth_l1_loss(current_q, target_q, reduction="none") * M * W).sum()
+        critic_loss = critic_loss / M.sum().clamp_min(1.0)
+        self.rnn_opt.zero_grad(set_to_none=True)
+        self.critic_opt.zero_grad(set_to_none=True)
+        critic_loss.backward()
+        nn.utils.clip_grad_norm_(self.rnn.parameters(), self.cfg.grad_clip)
+        nn.utils.clip_grad_norm_(self.critic.parameters(), self.cfg.grad_clip)
+        self.rnn_opt.step()
+        self.critic_opt.step()
 
-    def load(self,path):
-        state=torch.load(path,map_location=self.device)
-        self.actor.load_state_dict(state["actor"]); self.critic.load_state_dict(state["critic"])
-        self.actor_target.load_state_dict(state["actor_target"]); self.critic_target.load_state_dict(state["critic_target"])
-        if "actor_opt" in state: self.actor_opt.load_state_dict(state["actor_opt"])
-        if "critic_opt" in state: self.critic_opt.load_state_dict(state["critic_opt"])
+        self.update_steps += 1
+        actor_loss_value = 0.0
+        bc_value = 0.0
+        if self.update_steps % self.cfg.actor_update_freq == 0:
+            policy_actions = self.actor(current_features.detach())
+            q_policy = self.critic(current_features.detach(), policy_actions)
+            q_behavior = self.critic(current_features.detach(), A)
+            q_expert = self.critic(current_features.detach(), E)
+            policy_loss = -(q_policy * M).sum() / M.sum().clamp_min(1.0)
+            total_loss = policy_loss
+            if self.cfg.behavior_cloning and M.sum().item() > 0:
+                bc = ((policy_actions - E) ** 2).sum(dim=-1, keepdim=True)
+                bc = bc * M
+                if self.cfg.q_filter:
+                    # Reference Q-filter compares expert Q against replay-action Q.
+                    bc = bc * (q_expert > q_behavior).float().detach()
+                bc_loss = (bc * W).sum() / (M * (bc > 0).float()).sum().clamp_min(1.0)
+                total_loss = self.cfg.lambda_policy * policy_loss + (1.0 - self.cfg.lambda_policy) * bc_loss
+                bc_value = float(bc_loss.detach().cpu())
+            self.actor_opt.zero_grad(set_to_none=True)
+            self.critic_opt.zero_grad(set_to_none=True)
+            total_loss.backward()
+            nn.utils.clip_grad_norm_(self.actor.parameters(), self.cfg.grad_clip)
+            self.actor_opt.step()
+            actor_loss_value = float(policy_loss.detach().cpu())
+
+        self._soft_update(self.rnn, self.rnn_target)
+        self._soft_update(self.actor, self.actor_target)
+        self._soft_update(self.critic, self.critic_target)
+
+        td_error = (td.detach().abs() * M).sum((1, 2)) / M.sum((1, 2)).clamp_min(1.0)
+        action_for_grad = A.detach().requires_grad_(True)
+        q_for_grad = self.critic(current_features.detach(), action_for_grad)
+        action_grad = torch.autograd.grad(q_for_grad.sum(), action_for_grad, retain_graph=False)[0]
+        grad_magnitude = (action_grad.abs() * M).sum((1, 2)) / M.sum((1, 2)).clamp_min(1.0)
+        sampled_indices = np.asarray(indices)[sample_positions]
+        self.replay.update_priorities(
+            sampled_indices,
+            td_error.detach().cpu().numpy(),
+            grad_magnitude.detach().cpu().numpy(),
+            lambda0=self.cfg.priority_lambda0,
+        )
+        return {
+            "critic_loss": float(critic_loss.detach().cpu()),
+            "actor_loss": actor_loss_value,
+            "bc_loss": bc_value,
+            "mean_abs_td": float(td_error.mean().cpu()),
+        }
+
+    def save(self, path):
+        torch.save({
+            "config": self.cfg.__dict__,
+            "rnn": self.rnn.state_dict(),
+            "actor": self.actor.state_dict(),
+            "critic": self.critic.state_dict(),
+            "rnn_target": self.rnn_target.state_dict(),
+            "actor_target": self.actor_target.state_dict(),
+            "critic_target": self.critic_target.state_dict(),
+            "rnn_opt": self.rnn_opt.state_dict(),
+            "actor_opt": self.actor_opt.state_dict(),
+            "critic_opt": self.critic_opt.state_dict(),
+        }, path)
+
+    def load(self, path):
+        state = torch.load(path, map_location=self.device)
+        self.rnn.load_state_dict(state["rnn"])
+        self.actor.load_state_dict(state["actor"])
+        self.critic.load_state_dict(state["critic"])
+        self.rnn_target.load_state_dict(state["rnn_target"])
+        self.actor_target.load_state_dict(state["actor_target"])
+        self.critic_target.load_state_dict(state["critic_target"])
+        if "rnn_opt" in state:
+            self.rnn_opt.load_state_dict(state["rnn_opt"])
+            self.actor_opt.load_state_dict(state["actor_opt"])
+            self.critic_opt.load_state_dict(state["critic_opt"])
