@@ -78,12 +78,41 @@ def align_periods(frames):
     # Standardize using train-only statistics later; retain raw features here.
     return base,X,xcols
 
+class SequenceWindowEnv:
+    """把分钟特征转成原论文使用的固定长度序列观测。"""
+    def __init__(self,env,sequence_length=15):
+        self.env=env
+        self.sequence_length=int(sequence_length)
+        self.window=[]
+
+    def __getattr__(self,name):
+        return getattr(self.env,name)
+
+    def reset(self):
+        raw=np.asarray(self.env.reset(),dtype=np.float32)
+        market=raw[:-4]
+        blank=np.concatenate([market,np.zeros(4,dtype=np.float32)])
+        self.window=[blank.copy() for _ in range(self.sequence_length-1)]+[raw.copy()]
+        return np.stack(self.window).astype(np.float32)
+
+    def step(self,action):
+        raw,reward,terminated,truncated,info=self.env.step(action)
+        raw=np.asarray(raw,dtype=np.float32)
+        market=raw[:-4]
+        blank=np.concatenate([market,np.zeros(4,dtype=np.float32)])
+        self.window.append(blank)
+        self.window=self.window[-self.sequence_length:]
+        self.window[-1]=raw.copy()
+        return np.stack(self.window).astype(np.float32),reward,terminated,truncated,info
+
+
 def make_env(base,X,start,end):
-    return AShareIntradayEnv(features=X[start:end],timestamps=base.datetime.iloc[start:end].dt.strftime("%Y-%m-%d %H:%M:%S").to_numpy(),
+    raw=AShareIntradayEnv(features=X[start:end],timestamps=base.datetime.iloc[start:end].dt.strftime("%Y-%m-%d %H:%M:%S").to_numpy(),
         open_price=base.open.iloc[start:end].to_numpy(),high_price=base.high.iloc[start:end].to_numpy(),
         low_price=base.low.iloc[start:end].to_numpy(),close_price=base.close.iloc[start:end].to_numpy(),
         volume=base.volume.iloc[start:end].to_numpy(),initial_cash=100000,max_weight=1.0,
         episode_start=0,episode_end=end-start-1)
+    return SequenceWindowEnv(raw,sequence_length=15)
 
 def weights_for(frame, bc=False):
     expert_frame=frame.copy()
@@ -111,9 +140,12 @@ def evaluate(agent,env):
     return np.asarray(equity)
 
 class ActorExport(torch.nn.Module):
-    def __init__(self,actor): super().__init__(); self.actor=actor
-    def forward(self,obs,prev_action,hidden):
-        action,next_hidden=self.actor(obs,prev_action,hidden)
+    """Export the reference shared RNN encoder + actor head for ONNX Runtime."""
+    def __init__(self,rnn,actor):
+        super().__init__(); self.rnn=rnn; self.actor=actor
+    def forward(self,obs,hidden):
+        _,next_hidden=self.rnn(obs,hidden)
+        action=self.actor(next_hidden[-1])
         return action,next_hidden
 
 def main():
@@ -150,14 +182,14 @@ def main():
     env=make_env(base,X,0,split)
     def policy(weights):
         return lambda obs,prev: weights[env.index].copy()
-    cfg=IRDPGConfig(obs_dim=X.shape[1]+4,action_dim=2,hidden_dim=64,num_layers=1,
-        actor_lr=1e-4,critic_lr=1e-4,behavior_cloning=True,q_filter=True,
+    cfg=IRDPGConfig(obs_dim=X.shape[1]+4,action_dim=2,hidden_dim=128,num_layers=2,
+        actor_lr=1e-4,critic_lr=1e-4,rnn_lr=1e-4,behavior_cloning=True,q_filter=True,
         lambda_policy=0.7,device="cuda" if torch.cuda.is_available() else "cpu")
     agent=IRDPGAgent(cfg)
     logs=train_irdpg(agent,env,episodes=a.episodes,expert_policy=policy(demo),
         behavior_cloning_policy=policy(bc),demo_episodes=a.demo_episodes,
         pretrain_updates=a.pretrain_updates,updates_per_episode=5,batch_size=4,
-        sequence_length=0,log_every=5)
+        sequence_length=256,log_every=5)
     # OOS environment begins at the final train bar; first fill is in the test segment.
     test_env=make_env(base,X,split-1,len(base))
     curve=evaluate(agent,test_env)
@@ -173,24 +205,25 @@ def main():
         "execution_limitations":"Simplified single-stock intraday simulator; not exchange-grade matching, no queue position/partial fills/market impact. Research only."}
     with open(out/"oos_report.json","w",encoding="utf-8") as f: json.dump(report,f,ensure_ascii=False,indent=2)
     # Export recurrent actor with explicit hidden state for mobile ONNX Runtime integration.
-    actor=ActorExport(agent.actor.cpu().eval())
-    obs=torch.zeros(1,1,cfg.obs_dim); prev=torch.zeros(1,1,2)
+    actor=ActorExport(agent.rnn.cpu().eval(),agent.actor.cpu().eval())
+    obs=torch.zeros(1,15,cfg.obs_dim)
     hidden=torch.zeros(cfg.num_layers,1,cfg.hidden_dim)
-    torch.onnx.export(actor,(obs,prev,hidden),str(out/"irdpg_actor.onnx"),
-        input_names=["observation","previous_action","hidden_in"],
+    torch.onnx.export(actor,(obs,hidden),str(out/"irdpg_actor.onnx"),
+        input_names=["observation","hidden_in"],
         output_names=["portfolio_action","hidden_out"],
         dynamic_axes={"observation":{0:"batch",1:"sequence"},
-          "previous_action":{0:"batch",1:"sequence"},
-          "hidden_in":{1:"batch"},"portfolio_action":{0:"batch",1:"sequence"},
+          "hidden_in":{1:"batch"},"portfolio_action":{0:"batch"},
           "hidden_out":{1:"batch"}},opset_version=17)
     agent.save(out/"irdpg_checkpoint.pt")
     np.savez_compressed(out/"normalization.npz",mean=mean,scale=scale)
     manifest={"model":"iRDPG recurrent Actor","version":"0.2.0","symbol":a.symbol,
         "obs_dim":cfg.obs_dim,"feature_dim":X.shape[1],"account_state_dim":4,
         "action_dim":2,"hidden_dim":cfg.hidden_dim,"num_layers":cfg.num_layers,
+        "sequence_length":15,"onnx_inputs":["observation","hidden_in"],
+        "onnx_outputs":["portfolio_action","hidden_out"],
         "feature_names":feature_names,"normalization":"normalization.npz",
         "onnx":"irdpg_actor.onnx","checkpoint":"irdpg_checkpoint.pt",
-        "oos_report":"oos_report.json","mobile_runtime":"ONNX Runtime; app-side recurrent hidden-state and feature pipeline integration required"}
+        "oos_report":"oos_report.json","mobile_runtime":"ONNX Runtime; input is [batch,15,obs_dim] plus GRU hidden state [2,batch,128]"}
     with open(out/"model_manifest.json","w",encoding="utf-8") as f: json.dump(manifest,f,ensure_ascii=False,indent=2)
     print(json.dumps(report,ensure_ascii=False,indent=2),flush=True)
 
