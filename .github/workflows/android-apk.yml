@@ -43,10 +43,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install legacy baseline dependency
-        run: pip install numpy
-      - name: Train legacy Android classifier baseline
-        run: python android-monitor/tools/train_002600.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -73,7 +69,5 @@ jobs:
           name: iRDPG-Android-debug
           path: |
             android-monitor/app/build/outputs/apk/debug/app-debug.apk
-            android-monitor/app/src/main/assets/model_weights.json
-            training-output/metrics.json
             android-monitor/app/src/main/assets/irdpg/
           retention-days: 30
