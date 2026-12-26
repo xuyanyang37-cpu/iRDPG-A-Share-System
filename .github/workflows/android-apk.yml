@@ -1,4 +1,4 @@
-name: Android APK
+name: Train model and build Android APK
 on:
   push:
     paths:
@@ -6,21 +6,31 @@ on:
       - '.github/workflows/android-apk.yml'
   workflow_dispatch:
 jobs:
-  build:
+  train-and-build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install training dependencies
+        run: pip install numpy
+      - name: Download real 002600 daily/minute bars and train
+        run: python android-monitor/tools/train_002600.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build debug APK
+      - name: Build APK with trained model weights
         working-directory: android-monitor
         run: gradle assembleDebug --no-daemon
-      - name: Upload APK
+      - name: Upload APK, trained weights and validation metrics
         uses: actions/upload-artifact@v4
         with:
-          name: iRDPG-StockMonitor-debug
-          path: android-monitor/app/build/outputs/apk/debug/app-debug.apk
+          name: iRDPG-StockMonitor-trained-debug
+          path: |
+            android-monitor/app/build/outputs/apk/debug/app-debug.apk
+            android-monitor/app/src/main/assets/model_weights.json
+            training-output/metrics.json
           retention-days: 30
