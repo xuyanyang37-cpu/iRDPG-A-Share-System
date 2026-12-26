@@ -28,6 +28,9 @@ def fetch_period(symbol, period, start, end):
 
 def period_frame(frame, period):
     f=frame.copy()
+    # AkShare labels intraday bars by their start time; shift to bar-close time
+    # before backward-asof joining so an unfinished higher-timeframe bar is never used.
+    f['datetime']=pd.to_datetime(f['datetime'])+pd.Timedelta(minutes=int(period))
     feats=build_minute_features(f)
     names=[f"{period}m_{n}" for n in
            ["ret1","ret5","intrabar","range","ma5_gap","ma20_gap","volume_ratio"]]
@@ -36,7 +39,9 @@ def period_frame(frame, period):
     return f[keep]
 
 def align_periods(frames):
-    base=frames[5].copy().sort_values("datetime")
+    base=frames[5].copy()
+    base['datetime']=pd.to_datetime(base['datetime'])+pd.Timedelta(minutes=5)
+    base=base.sort_values("datetime")
     feature_cols=[]
     for p in (1,5,15,30,60):
         pf=period_frame(frames[p],p).sort_values("datetime")
