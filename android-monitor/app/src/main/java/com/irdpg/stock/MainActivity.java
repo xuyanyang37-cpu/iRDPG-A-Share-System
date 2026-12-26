@@ -56,5 +56,5 @@ public class MainActivity extends Activity {
             }}).start();
         }
     }
-    @Override protected void onDestroy(){if(db!=null)db.close();super.onDestroy();}
+    @Override protected void onDestroy(){if(db!=null)db.close();model.close();super.onDestroy();}
 }
