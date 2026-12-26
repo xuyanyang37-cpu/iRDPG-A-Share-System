@@ -63,23 +63,35 @@ def build_dual_thrust_expert_weights(frame, lookback=20, k1=0.5, k2=0.5,
     return dates,symbols,weights
 
 def hindsight_intraday_expert(open_price,high,low,close):
-    """Paper-style hindsight intraday greedy labels for one trading session.
+    """Port the original Prophetic expert's daily turning-point labels.
 
-    The lowest-low bar is labeled long and the highest-high bar short; other
-    bars receive a neutral target. This uses the completed session path and is
-    strictly a training label, never a deployable live signal.
+    The original futures implementation uses the completed session's OPEN
+    path to locate its minimum and maximum, then alternates long/short regimes.
+    A-shares are long-only, so the original long regimes map to [stock=1,cash=0]
+    and short regimes map to [stock=0,cash=1]. This is a hindsight training
+    target only; the completed-day extrema must never enter live observations.
     """
-    high=np.asarray(high,dtype=np.float64).reshape(-1)
-    low=np.asarray(low,dtype=np.float64).reshape(-1)
-    close=np.asarray(close,dtype=np.float64).reshape(-1)
-    if not (high.shape==low.shape==close.shape) or high.size==0:
-        raise ValueError("high/low/close 必须是相同的非空一维序列")
-    labels=np.full((len(close),2),0.5,dtype=np.float32)
-    long_idx=int(np.nanargmin(low))
-    short_idx=int(np.nanargmax(high))
-    labels[long_idx]=[1.0,0.0]
-    if short_idx!=long_idx:
-        labels[short_idx]=[0.0,1.0]
+    op=np.asarray(open_price,dtype=np.float64).reshape(-1)
+    hi=np.asarray(high,dtype=np.float64).reshape(-1)
+    lo=np.asarray(low,dtype=np.float64).reshape(-1)
+    cl=np.asarray(close,dtype=np.float64).reshape(-1)
+    if not (op.shape==hi.shape==lo.shape==cl.shape) or op.size==0:
+        raise ValueError("open/high/low/close 必须是相同的非空一维序列")
+    valid=np.isfinite(op)&np.isfinite(hi)&np.isfinite(lo)&np.isfinite(cl)&(op>0)
+    if not valid.all():
+        raise ValueError("Prophetic 专家输入含无效价格")
+    low_idx=int(np.argmin(op))
+    high_idx=int(np.argmax(op))
+    long_regime=np.zeros(len(op),dtype=bool)
+    if low_idx < high_idx:
+        long_regime[low_idx:high_idx]=True
+    else:
+        long_regime[high_idx:low_idx]=False
+        long_regime[low_idx:]=True
+        long_regime[:high_idx]=True
+    labels=np.zeros((len(op),2),dtype=np.float32)
+    labels[:,1]=1.0
+    labels[long_regime]=[1.0,0.0]
     return labels
 
 def hindsight_portfolio_targets(high,low,close,max_positions=10,max_weight=0.1):
