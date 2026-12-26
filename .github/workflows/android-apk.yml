@@ -47,6 +47,17 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Download trained iRDPG Actor artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: iRDPG-002600-multiframe-trained
+          path: training-output/irdpg
+      - name: Package recurrent iRDPG model into APK assets
+        run: |
+          mkdir -p android-monitor/app/src/main/assets/irdpg
+          cp training-output/irdpg/irdpg_actor.onnx android-monitor/app/src/main/assets/irdpg/
+          cp training-output/irdpg/normalization.npz android-monitor/app/src/main/assets/irdpg/
+          cp training-output/irdpg/model_manifest.json android-monitor/app/src/main/assets/irdpg/
       - name: Build Android APK
         working-directory: android-monitor
         run: gradle assembleDebug --no-daemon
@@ -58,4 +69,5 @@ jobs:
             android-monitor/app/build/outputs/apk/debug/app-debug.apk
             android-monitor/app/src/main/assets/model_weights.json
             training-output/metrics.json
+            android-monitor/app/src/main/assets/irdpg/
           retention-days: 30
