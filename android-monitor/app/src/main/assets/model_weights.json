@@ -1,0 +1,16 @@
+{
+  "model_name": "iRDPG-Mobile-Baseline",
+  "model_version": "0.1-demo",
+  "feature_names": ["change_pct", "intraday_range_pct", "volume_ratio"],
+  "mean": [0.0, 3.0, 1.0],
+  "scale": [5.0, 3.0, 1.0],
+  "classes": ["偏弱", "中性", "偏强"],
+  "weights": [
+    [-0.85, 0.12, -0.08],
+    [0.00, -0.05, 0.00],
+    [0.85, 0.12, 0.08]
+  ],
+  "bias": [0.05, 0.15, 0.05],
+  "is_trained": false,
+  "notice": "演示初始化参数，不是使用真实A股样本训练的模型；仅用于验证手机端模型加载与推理链路。"
+}
