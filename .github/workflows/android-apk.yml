@@ -62,6 +62,7 @@ jobs:
           mkdir -p android-monitor/app/src/main/assets/irdpg
           cp training-output/irdpg/irdpg_actor.onnx android-monitor/app/src/main/assets/irdpg/
           cp training-output/irdpg/normalization.npz android-monitor/app/src/main/assets/irdpg/
+          cp training-output/irdpg/normalization.json android-monitor/app/src/main/assets/irdpg/
           cp training-output/irdpg/model_manifest.json android-monitor/app/src/main/assets/irdpg/
       - name: Build Android APK
         working-directory: android-monitor
