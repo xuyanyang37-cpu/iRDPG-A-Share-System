@@ -14,7 +14,6 @@ the current portfolio environment is a daily-bar simulator.
 import argparse
 from pathlib import Path
 
-import akshare as ak
 import numpy as np
 import pandas as pd
 
@@ -67,6 +66,11 @@ def main():
     parser.add_argument("--end", default=None)
     parser.add_argument("--out-dir", default="data/002600/minutes")
     args = parser.parse_args()
+
+    try:
+        import akshare as ak
+    except ImportError as exc:
+        raise SystemExit("独立运行此下载脚本需要先安装 akshare：pip install akshare；训练流程使用 BaoStock，不依赖 AkShare。") from exc
 
     end = args.end or pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
     out = Path(args.out_dir)
