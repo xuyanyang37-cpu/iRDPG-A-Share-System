@@ -8,6 +8,6 @@ public class Stock {
     public String detail = "尚未取得行情";
     public Stock(String code, String name) { this.code = code; this.name = name; }
     public double getRangePct() {
-        return previousClose > 0 && high >= low && high > 0 ? (high-low)/previousClose*100.0 : Math.abs(changePct);
+        return previousClose > 0 && high >= low && high > 0 ? (high-low)/price*100.0 : Math.abs(changePct);
     }
 }
