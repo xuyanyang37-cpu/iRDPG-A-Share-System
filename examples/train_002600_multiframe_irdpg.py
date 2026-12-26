@@ -73,7 +73,7 @@ def weights_for(frame, bc=False):
     expert_frame=frame.copy()
     expert_frame['date']=pd.to_datetime(expert_frame['datetime'])
     expert_frame['symbol']='002600'
-    sig=dual_thrust_signals(expert_frame,lookback=20)
+    sig=dual_thrust_signals(expert_frame,lookback=240)
     pos=sig["expert_position"].to_numpy(np.float32)
     demo=np.column_stack([pos,1-pos]).astype(np.float32)
     labels=np.zeros_like(demo)
@@ -133,7 +133,6 @@ def main():
     env=make_env(base,X,0,split)
     def policy(weights):
         return lambda obs,prev: weights[env.index].copy()
-    import torch
     cfg=IRDPGConfig(obs_dim=X.shape[1]+4,action_dim=2,hidden_dim=64,num_layers=1,
         actor_lr=1e-4,critic_lr=1e-4,behavior_cloning=True,q_filter=True,
         lambda_policy=0.7,device="cuda" if torch.cuda.is_available() else "cpu")
