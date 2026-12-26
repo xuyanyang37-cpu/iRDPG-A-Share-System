@@ -25,7 +25,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: data/002600/minutes
-          key: 002600-minute-cache-\${{ github.run_id }}
+          key: 002600-minute-cache-${{ github.run_id }}
           restore-keys: |
             002600-minute-cache-
       - name: Install iRDPG training dependencies
@@ -40,7 +40,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: iRDPG-002600-market-data-\${{ github.run_number }}
+          name: iRDPG-002600-market-data-${{ github.run_number }}
           path: data/002600/minutes/
           if-no-files-found: warn
           retention-days: 90
