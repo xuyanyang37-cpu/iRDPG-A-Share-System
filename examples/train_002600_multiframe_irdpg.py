@@ -169,7 +169,7 @@ def main():
         "training_episodes":a.episodes,"demo_episodes":a.demo_episodes,
         "device":str(agent.device),"oos_metrics":performance_metrics(curve),
         "training_log":logs[-10:],
-        "data_limitations":"AkShare/Eastmoney minute history is range-limited and may not provide 1m data over the same span as 5/15/30/60m. Backward-asof alignment uses only available past rows; missing periods are zero after train-only normalization. No historical Level-2/order-book/tick/fund-flow/sector/fundamental data is fabricated.",
+        "data_limitations":"AkShare/Eastmoney minute history is range-limited and may not provide 1m data over the same span as 5/15/30/60m. Backward-asof alignment uses only available past rows; missing raw features are zero-filled before train-only normalization and each timeframe has an explicit availability mask. No historical Level-2/order-book/tick/fund-flow/sector/fundamental data is fabricated.",
         "execution_limitations":"Simplified single-stock intraday simulator; not exchange-grade matching, no queue position/partial fills/market impact. Research only."}
     with open(out/"oos_report.json","w",encoding="utf-8") as f: json.dump(report,f,ensure_ascii=False,indent=2)
     # Export recurrent actor with explicit hidden state for mobile ONNX Runtime integration.
