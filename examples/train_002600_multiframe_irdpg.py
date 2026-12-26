@@ -20,10 +20,25 @@ from src.irdpg.rl.irdpg_agent import IRDPGAgent, IRDPGConfig
 from src.irdpg.rl.irdpg_trainer import train_irdpg
 from src.irdpg.evaluation.walk_forward import performance_metrics
 
-def fetch_period(symbol, period, start, end):
+def fetch_period(symbol, period, start, end, data_dir):
+    # 优先读取用户本地导入的历史文件，避免 GitHub Runner 对行情源重复请求。
+    cached=Path(data_dir)/f"{symbol}_{period}min_unadjusted.csv"
+    if cached.exists():
+        frame=canonicalize(pd.read_csv(cached))
+        frame=frame[(frame.datetime>=pd.Timestamp(start)) & (frame.datetime<=pd.Timestamp(end))]
+        if not frame.empty:
+            print(f"[DATA] 使用本地缓存 {cached} rows={len(frame)}",flush=True)
+            return frame
     import akshare as ak
-    raw=ak.stock_zh_a_hist_min_em(symbol=symbol, period=str(period),
-                                  start_date=start, end_date=end, adjust="")
+    try:
+        raw=ak.stock_zh_a_hist_min_em(symbol=symbol, period=str(period),
+                                      start_date=start, end_date=end, adjust="")
+    except Exception as exc:
+        raise RuntimeError(
+            f"{period}分钟行情下载失败：{exc}。可先在可访问行情源的电脑运行 "
+            f"examples/import_002600_minutes.py --periods 1 5 15 30 60，"
+            f"再把 data/002600/minutes 下的 CSV 放入仓库或训练目录。"
+        ) from exc
     if raw is None or raw.empty:
         raise RuntimeError(f"{period}分钟行情为空")
     return canonicalize(raw)
@@ -110,6 +125,7 @@ def main():
     ap.add_argument("--pretrain-updates",type=int,default=30)
     ap.add_argument("--seed",type=int,default=42)
     ap.add_argument("--out",default="training-output/irdpg")
+    ap.add_argument("--data-dir",default="data/002600/minutes")
     a=ap.parse_args()
     random.seed(a.seed); np.random.seed(a.seed); torch.manual_seed(a.seed)
     if torch.cuda.is_available(): torch.cuda.manual_seed_all(a.seed)
@@ -117,7 +133,7 @@ def main():
     end=pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
     frames={}
     for p in (1,5,15,30,60):
-        frames[p]=fetch_period(a.symbol,p,a.start,end)
+        frames[p]=fetch_period(a.symbol,p,a.start,end,a.data_dir)
         print(f"[DATA] {p}m rows={len(frames[p])} {frames[p].datetime.iloc[0]} -> {frames[p].datetime.iloc[-1]}",flush=True)
     base,X,feature_names=align_periods(frames)
     # Require usable synchronized observations and reject invalid execution prices.
