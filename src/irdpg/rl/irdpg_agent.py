@@ -238,26 +238,33 @@ class IRDPGAgent:
         actor_loss_value = 0.0
         bc_value = 0.0
         if self.update_steps % self.cfg.actor_update_freq == 0:
-            policy_actions = self.actor(current_features.detach())
-            q_policy = self.critic(current_features.detach(), policy_actions)
-            q_behavior = self.critic(current_features.detach(), A)
-            q_expert = self.critic(current_features.detach(), E)
+            # Recompute the shared encoder graph: in the reference implementation
+            # the actor objective also updates the recurrent representation.
+            _, actor_hidden = self.rnn(flat_o)
+            actor_features = actor_hidden[-1].reshape(batch, steps, self.cfg.hidden_dim)
+            policy_actions = self.actor(actor_features)
+            q_policy = self.critic(actor_features, policy_actions)
+            q_behavior = self.critic(actor_features, A)
+            q_expert = self.critic(actor_features, E)
             policy_loss = -(q_policy * M).sum() / M.sum().clamp_min(1.0)
             total_loss = policy_loss
             if self.cfg.behavior_cloning and M.sum().item() > 0:
-                bc = ((policy_actions - E) ** 2).sum(dim=-1, keepdim=True)
-                bc = bc * M
+                raw_bc = ((policy_actions - E) ** 2).sum(dim=-1, keepdim=True)
+                bc_mask = M
                 if self.cfg.q_filter:
                     # Reference Q-filter compares expert Q against replay-action Q.
-                    bc = bc * (q_expert > q_behavior).float().detach()
-                bc_loss = (bc * W).sum() / (M * (bc > 0).float()).sum().clamp_min(1.0)
+                    bc_mask = bc_mask * (q_expert > q_behavior).float().detach()
+                bc_loss = (raw_bc * bc_mask * W).sum() / (bc_mask * W).sum().clamp_min(1.0)
                 total_loss = self.cfg.lambda_policy * policy_loss + (1.0 - self.cfg.lambda_policy) * bc_loss
                 bc_value = float(bc_loss.detach().cpu())
+            self.rnn_opt.zero_grad(set_to_none=True)
             self.actor_opt.zero_grad(set_to_none=True)
             self.critic_opt.zero_grad(set_to_none=True)
             total_loss.backward()
+            nn.utils.clip_grad_norm_(self.rnn.parameters(), self.cfg.grad_clip)
             nn.utils.clip_grad_norm_(self.actor.parameters(), self.cfg.grad_clip)
             self.actor_opt.step()
+            self.rnn_opt.step()
             actor_loss_value = float(policy_loss.detach().cpu())
 
         self._soft_update(self.rnn, self.rnn_target)
