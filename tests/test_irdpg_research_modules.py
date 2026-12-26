@@ -29,7 +29,9 @@ def test_metrics_and_walk_forward_dates():
     assert np.isfinite(list(m.values())[:6]).all()
     dates=pd.date_range("2020-01-01",periods=1000)
     splits=expanding_splits(dates,500,200,200,100)
-    assert len(splits)==1
+    assert len(splits)==2
+    assert len(splits[0][0])==500 and len(splits[0][1])==200 and len(splits[0][2])==200
+    assert len(splits[1][0])==600 and len(splits[1][1])==200 and len(splits[1][2])==200
 
 def test_hindsight_portfolio_targets_have_cash_and_simplex():
     high=np.array([[11.,12.],[11.,12.]])
@@ -39,3 +41,9 @@ def test_hindsight_portfolio_targets_have_cash_and_simplex():
     assert targets.shape==(2,3)
     assert np.allclose(targets.sum(axis=1),1.0)
     assert np.all(targets>=0)
+
+
+def test_hindsight_intraday_expert_matches_original_prophetic_long_only_mapping():
+    # Original Prophetic: min(open) before max(open) -> long only between extrema.
+    labels=hindsight_intraday_expert([10,8,9,12,11],[11,9,10,13,12],[9,7,8,11,10],[10,8,9,12,11])
+    assert np.allclose(labels,[[0,1],[1,0],[1,0],[0,1],[0,1]])
