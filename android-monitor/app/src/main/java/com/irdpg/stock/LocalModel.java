@@ -44,7 +44,7 @@ public class LocalModel {
     public String getStatus() { return modelName + " v" + version + (trained ? "（已训练）" : "（演示参数，未训练）"); }
     public String predict(Stock s) {
         if (weights == null || s.price <= 0 || s.previousClose <= 0) return "模型等待有效行情";
-        double[] x = {s.changePct, Math.abs(s.changePct), 1.0};
+        double[] x = {s.changePct, s.getRangePct(), 1.0};
         double[] logits = new double[classes.length];
         for (int k=0;k<classes.length;k++) {
             logits[k] = bias[k];
