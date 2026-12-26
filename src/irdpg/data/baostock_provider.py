@@ -67,11 +67,8 @@ def load_or_fetch(symbol, period, start, end, data_dir):
             print(f"[WARN] {period}m cache unreadable: {exc}", flush=True)
 
     if int(period) == 1:
-        if old.empty:
-            print("[DATA] BaoStock has no 1m endpoint; no 1m cache found. Marking 1m unavailable.", flush=True)
-            return _empty()
-        fresh = old
-        source = "local-cache"
+        print("[DATA] BaoStock has no 1m endpoint; this model version disables 1m consistently.", flush=True)
+        return _empty()
     else:
         # Keep requests serial and gentle; a failed timeframe must not prevent
         # attempts for the remaining periods.
