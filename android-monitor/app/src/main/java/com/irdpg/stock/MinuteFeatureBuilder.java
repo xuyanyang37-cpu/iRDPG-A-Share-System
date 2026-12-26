@@ -36,6 +36,12 @@ public class MinuteFeatureBuilder {
             throw new Exception("5分钟历史 K 线不足15根");
         Map<Integer,List<FeatureBar>> computed=new HashMap<Integer,List<FeatureBar>>();
         for(int p:PERIODS) {
+            // 当前免费训练基线没有真实1分钟训练样本；手机端也固定屏蔽1m，
+            // 防止推理时输入训练阶段从未见过的1m特征分布。
+            if(p==1) {
+                computed.put(p,new ArrayList<FeatureBar>());
+                continue;
+            }
             List<MinuteBar> bars=frames.get(p);
             computed.put(p,bars==null?new ArrayList<FeatureBar>():makeFeatures(bars,p));
         }
