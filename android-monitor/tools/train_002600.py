@@ -29,7 +29,7 @@ def main():
         try:
             date=r[0]; op,cl,hi,lo,vol=map(float,r[1:6])
             if min(op,cl,hi,lo)<=0: continue
-            ret=(cl/op-1)*100.0
+            prev_cl=float(daily[i-1][2]) if i>0 else cl\n            ret=(cl/prev_cl-1)*100.0 if prev_cl>0 else 0.0
             rng=(hi-lo)/cl*100.0
             close_pos=(cl-lo)/max(hi-lo,1e-8)
             # Add minute-bar realized range where available for the same trading day.
