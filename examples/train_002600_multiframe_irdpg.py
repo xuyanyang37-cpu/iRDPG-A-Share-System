@@ -170,7 +170,7 @@ def main():
     ap.add_argument("--episodes",type=int,default=30)
     ap.add_argument("--demo-episodes",type=int,default=5)
     ap.add_argument("--pretrain-updates",type=int,default=30)
-    ap.add_argument("--hidden-dim",type=int,default=256,help="6层GRU采用256隐藏维度，控制移动端Actor ONNX约10MB；实际大小以导出文件为准")
+    ap.add_argument("--hidden-dim",type=int,default=512,help="6层GRU增强模型隐藏维度；不再限制ONNX模型文件大小")
     ap.add_argument("--seed",type=int,default=42)
     ap.add_argument("--out",default="training-output/irdpg")
     ap.add_argument("--data-dir",default="data/002600/minutes")
@@ -217,7 +217,7 @@ def main():
     actor_parameter_count=sum(p.numel() for p in list(agent.rnn.parameters())+list(agent.actor.parameters()))
     report={"algorithm":"iRDPG","model_profile":"original_iRDPG_GRU_6layer_enhanced_actor_critic",
         "rnn_mode":"GRU","num_layers":cfg.num_layers,"hidden_dim":cfg.hidden_dim,
-        "mobile_actor_parameter_count":actor_parameter_count,"target_mobile_onnx_size_mb":10.0,
+        "mobile_actor_parameter_count":actor_parameter_count,"target_mobile_onnx_size_mb":None,"model_size_policy":"no_fixed_size_limit; prioritize model capacity and validate generalization",
         "symbol":a.symbol,"execution_clock":"5min",
         "input_periods_minutes":[1,5,15,30,60],"feature_names":feature_names,
         "bars_aligned":len(base),"train_bars":split,"test_bars":len(base)-split,
@@ -248,7 +248,7 @@ def main():
     manifest={"model":"iRDPG recurrent Actor","version":"2.0.0","model_profile":"original_iRDPG_GRU_6layer_enhanced_capacity",
         "rnn_mode":"GRU","mobile_actor_parameter_count":actor_parameter_count,
         "onnx_size_bytes":onnx_size_bytes,"onnx_size_mb":round(onnx_size_bytes/1_000_000,3),
-        "target_onnx_size_mb":10.0,"symbol":a.symbol,
+        "target_onnx_size_mb":None,"model_size_policy":"no_fixed_size_limit; prioritize model capacity and validate generalization","symbol":a.symbol,
         "obs_dim":cfg.obs_dim,"feature_dim":X.shape[1],"account_state_dim":4,
         "action_dim":2,"hidden_dim":cfg.hidden_dim,"num_layers":cfg.num_layers,
         "sequence_length":15,"onnx_inputs":["observation","hidden_in"],
