@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Train the repository's recurrent iRDPG Actor-Critic on aligned 002600 multi-timeframe bars.
+
+Data is downloaded from AkShare/Eastmoney. The 5-minute series is the execution clock;
+other periods are backward-asof joined (never forward-filled from future timestamps).
+This is a research baseline, not a live-trading system.
+"""
+import argparse, json, os, random
+from pathlib import Path
+import numpy as np
+import pandas as pd
+import torch
+
+from examples.import_002600_minutes import canonicalize, build_minute_features
+from src.irdpg.env.ashare_intraday_env import AShareIntradayEnv
+from src.irdpg.experts.dual_thrust import dual_thrust_signals, hindsight_intraday_expert
+from src.irdpg.rl.irdpg_agent import IRDPGAgent, IRDPGConfig
+from src.irdpg.rl.irdpg_trainer import train_irdpg
+from src.irdpg.evaluation.walk_forward import performance_metrics
+
+def fetch_period(symbol, period, start, end):
+    import akshare as ak
+    raw=ak.stock_zh_a_hist_min_em(symbol=symbol, period=str(period),
+                                  start_date=start, end_date=end, adjust="")
+    if raw is None or raw.empty:
+        raise RuntimeError(f"{period}分钟行情为空")
+    return canonicalize(raw)
+
+def period_frame(frame, period):
+    f=frame.copy()
+    feats=build_minute_features(f)
+    names=[f"{period}m_{n}" for n in
+           ["ret1","ret5","intrabar","range","ma5_gap","ma20_gap","volume_ratio"]]
+    for i,n in enumerate(names): f[n]=feats[:,i]
+    keep=["datetime"]+names
+    return f[keep]
+
+def align_periods(frames):
+    base=frames[5].copy().sort_values("datetime")
+    feature_cols=[]
+    for p in (1,5,15,30,60):
+        pf=period_frame(frames[p],p).sort_values("datetime")
+        cols=[c for c in pf.columns if c!="datetime"]
+        feature_cols += cols
+        # Backward as-of only: latest bar timestamp not later than base timestamp.
+        base=pd.merge_asof(base,pf,on="datetime",direction="backward")
+    base[feature_cols]=base[feature_cols].replace([np.inf,-np.inf],np.nan).fillna(0.0)
+    # Include base execution-bar OHLCV context and time-of-day cyclical context.
+    minute_of_day=base.datetime.dt.hour*60+base.datetime.dt.minute
+    base["tod_sin"]=np.sin(2*np.pi*minute_of_day/1440)
+    base["tod_cos"]=np.cos(2*np.pi*minute_of_day/1440)
+    base["volume_log"]=np.log1p(base.volume.clip(lower=0))
+    xcols=feature_cols+["tod_sin","tod_cos","volume_log"]
+    X=base[xcols].to_numpy(np.float32)
+    # Standardize using train-only statistics later; retain raw features here.
+    return base,X,xcols
+
+def make_env(base,X,start,end):
+    return AShareIntradayEnv(features=X[start:end],timestamps=base.datetime.iloc[start:end].dt.strftime("%Y-%m-%d %H:%M:%S").to_numpy(),
+        open_price=base.open.iloc[start:end].to_numpy(),high_price=base.high.iloc[start:end].to_numpy(),
+        low_price=base.low.iloc[start:end].to_numpy(),close_price=base.close.iloc[start:end].to_numpy(),
+        volume=base.volume.iloc[start:end].to_numpy(),initial_cash=100000,max_weight=1.0,
+        episode_start=0,episode_end=end-start-1)
+
+def weights_for(frame, bc=False):
+    sig=dual_thrust_signals(frame,lookback=20)
+    pos=sig["expert_position"].to_numpy(np.float32)
+    demo=np.column_stack([pos,1-pos]).astype(np.float32)
+    labels=np.zeros_like(demo)
+    for _, ids in frame.groupby(frame.datetime.dt.date,sort=True).groups.items():
+        ix=np.asarray(list(ids),dtype=np.int64)
+        labels[ix]=hindsight_intraday_expert(frame.open.to_numpy()[ix],frame.high.to_numpy()[ix],
+            frame.low.to_numpy()[ix],frame.close.to_numpy()[ix])
+    return demo,labels
+
+@torch.no_grad()
+def evaluate(agent,env):
+    obs=env.reset(); prev=np.zeros(agent.cfg.action_dim,np.float32); agent.reset_noise()
+    equity=[env.equity]
+    while True:
+        action=agent.act(obs,prev,False)
+        obs,_,term,trunc,info=env.step(action)
+        equity.append(float(info["equity"])); prev=action
+        if term or trunc: break
+    return np.asarray(equity)
+
+class ActorExport(torch.nn.Module):
+    def __init__(self,actor): super().__init__(); self.actor=actor
+    def forward(self,obs,prev_action,hidden):
+        action,next_hidden=self.actor(obs,prev_action,hidden)
+        return action,next_hidden
+
+def main():
+    ap=argparse.ArgumentParser()
+    ap.add_argument("--symbol",default="002600")
+    ap.add_argument("--start",default="2026-01-01 09:30:00")
+    ap.add_argument("--episodes",type=int,default=30)
+    ap.add_argument("--demo-episodes",type=int,default=5)
+    ap.add_argument("--pretrain-updates",type=int,default=30)
+    ap.add_argument("--seed",type=int,default=42)
+    ap.add_argument("--out",default="training-output/irdpg")
+    a=ap.parse_args()
+    random.seed(a.seed); np.random.seed(a.seed); torch.manual_seed(a.seed)
+    if torch.cuda.is_available(): torch.cuda.manual_seed_all(a.seed)
+    out=Path(a.out); out.mkdir(parents=True,exist_ok=True)
+    end=pd.Timestamp.now().strftime("%Y-%m-%d %H:%M:%S")
+    frames={}
+    for p in (1,5,15,30,60):
+        frames[p]=fetch_period(a.symbol,p,a.start,end)
+        print(f"[DATA] {p}m rows={len(frames[p])} {frames[p].datetime.iloc[0]} -> {frames[p].datetime.iloc[-1]}",flush=True)
+    base,X,feature_names=align_periods(frames)
+    # Require usable synchronized observations and reject invalid execution prices.
+    valid=np.isfinite(X).all(1)&(base.open.to_numpy()>0)&(base.close.to_numpy()>0)
+    base=base.loc[valid].reset_index(drop=True); X=X[valid]
+    if len(base)<150: raise RuntimeError(f"对齐后的5分钟样本只有{len(base)}根，至少需要150根；拒绝导出未训练模型")
+    split=int(len(base)*0.8)
+    if split<100 or len(base)-split<10: raise RuntimeError("时间切分后训练/测试样本不足")
+    # Train-only normalization; clip outliers for stable recurrent optimization.
+    mean=X[:split].mean(0); scale=X[:split].std(0); scale[scale<1e-6]=1.0
+    X=np.clip((X-mean)/scale,-10,10).astype(np.float32)
+    train_frame=base.iloc[:split].reset_index(drop=True)
+    demo,bc=weights_for(train_frame)
+    env=make_env(base,X,0,split)
+    def policy(weights):
+        return lambda obs,prev: weights[env.index].copy()
+    import torch
+    cfg=IRDPGConfig(obs_dim=X.shape[1]+4,action_dim=2,hidden_dim=64,num_layers=1,
+        actor_lr=1e-4,critic_lr=1e-4,behavior_cloning=True,q_filter=True,
+        lambda_policy=0.7,device="cuda" if torch.cuda.is_available() else "cpu")
+    agent=IRDPGAgent(cfg)
+    logs=train_irdpg(agent,env,episodes=a.episodes,expert_policy=policy(demo),
+        behavior_cloning_policy=policy(bc),demo_episodes=a.demo_episodes,
+        pretrain_updates=a.pretrain_updates,updates_per_episode=5,batch_size=4,
+        sequence_length=0,log_every=5)
+    # OOS environment begins at the final train bar; first fill is in the test segment.
+    test_env=make_env(base,X,split-1,len(base))
+    curve=evaluate(agent,test_env)
+    report={"algorithm":"iRDPG","symbol":a.symbol,"execution_clock":"5min",
+        "input_periods_minutes":[1,5,15,30,60],"feature_names":feature_names,
+        "bars_aligned":len(base),"train_bars":split,"test_bars":len(base)-split,
+        "train_start":str(base.datetime.iloc[0]),"train_end":str(base.datetime.iloc[split-1]),
+        "test_start":str(base.datetime.iloc[split]),"test_end":str(base.datetime.iloc[-1]),
+        "training_episodes":a.episodes,"demo_episodes":a.demo_episodes,
+        "device":str(agent.device),"oos_metrics":performance_metrics(curve),
+        "training_log":logs[-10:],
+        "data_limitations":"AkShare/Eastmoney minute history is range-limited and may not provide 1m data over the same span as 5/15/30/60m. Backward-asof alignment uses only available past rows; missing periods are zero after train-only normalization. No historical Level-2/order-book/tick/fund-flow/sector/fundamental data is fabricated.",
+        "execution_limitations":"Simplified single-stock intraday simulator; not exchange-grade matching, no queue position/partial fills/market impact. Research only."}
+    with open(out/"oos_report.json","w",encoding="utf-8") as f: json.dump(report,f,ensure_ascii=False,indent=2)
+    # Export recurrent actor with explicit hidden state for mobile ONNX Runtime integration.
+    actor=ActorExport(agent.actor.cpu().eval())
+    obs=torch.zeros(1,1,cfg.obs_dim); prev=torch.zeros(1,1,2)
+    hidden=torch.zeros(cfg.num_layers,1,cfg.hidden_dim)
+    torch.onnx.export(actor,(obs,prev,hidden),str(out/"irdpg_actor.onnx"),
+        input_names=["observation","previous_action","hidden_in"],
+        output_names=["portfolio_action","hidden_out"],
+        dynamic_axes={"observation":{0:"batch",1:"sequence"},
+          "previous_action":{0:"batch",1:"sequence"},
+          "hidden_in":{1:"batch"},"portfolio_action":{0:"batch",1:"sequence"},
+          "hidden_out":{1:"batch"}},opset_version=17)
+    agent.save(out/"irdpg_checkpoint.pt")
+    np.savez_compressed(out/"normalization.npz",mean=mean,scale=scale)
+    manifest={"model":"iRDPG recurrent Actor","version":"0.2.0","symbol":a.symbol,
+        "obs_dim":cfg.obs_dim,"feature_dim":X.shape[1],"account_state_dim":4,
+        "action_dim":2,"hidden_dim":cfg.hidden_dim,"num_layers":cfg.num_layers,
+        "feature_names":feature_names,"normalization":"normalization.npz",
+        "onnx":"irdpg_actor.onnx","checkpoint":"irdpg_checkpoint.pt",
+        "oos_report":"oos_report.json","mobile_runtime":"ONNX Runtime; app-side recurrent hidden-state and feature pipeline integration required"}
+    with open(out/"model_manifest.json","w",encoding="utf-8") as f: json.dump(manifest,f,ensure_ascii=False,indent=2)
+    print(json.dumps(report,ensure_ascii=False,indent=2),flush=True)
+
+if __name__=="__main__": main()
