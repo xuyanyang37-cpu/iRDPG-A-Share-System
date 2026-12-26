@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Train the repository's recurrent iRDPG Actor-Critic on aligned 002600 multi-timeframe bars.
+"""Train recurrent iRDPG on free BaoStock 5/15/30/60m data plus optional cached 1m.
 
-Data is downloaded from AkShare/Eastmoney. The 5-minute series is the execution clock;
-other periods are backward-asof joined (never forward-filled from future timestamps).
+The 5-minute series is the execution clock. Missing timeframes are explicitly masked;
+no bars are fabricated. Other periods are backward-asof joined to prevent look-ahead.
 This is a research baseline, not a live-trading system.
 """
 import argparse, json, os, random
@@ -21,85 +21,25 @@ from src.irdpg.rl.irdpg_trainer import train_irdpg
 from src.irdpg.evaluation.walk_forward import performance_metrics
 
 def fetch_period(symbol, period, start, end, data_dir):
-    """低频分周期下载；缓存增量合并，遇到限流立即停止而不是继续轰炸接口。"""
-    import time
-    import requests
-
-    data_path=Path(data_dir)
-    data_path.mkdir(parents=True,exist_ok=True)
-    cached=data_path/f"{symbol}_{period}min_unadjusted.csv"
-    requested_start=pd.Timestamp(start)
-    requested_end=pd.Timestamp(end)
-
-    # 东方财富分钟历史有服务端可用范围限制：1m通常仅最近5个交易日，
-    # 5/15/30/60m通常约120个交易日。不要反复请求不存在的更早区间。
-    calendar_days=7 if int(period)==1 else 180
-    available_start=max(requested_start,requested_end-pd.Timedelta(days=calendar_days))
-    if available_start>requested_start:
-        print(f"[DATA] {period}m 服务端历史范围有限，本次从 {available_start} 请求；"
-              f"早于此日期的数据源不保证提供。",flush=True)
-
-    old=pd.DataFrame()
-    if cached.exists():
-        try:
-            old=canonicalize(pd.read_csv(cached))
-            print(f"[DATA] {period}m 已有缓存 rows={len(old)}",flush=True)
-        except Exception as exc:
-            print(f"[WARN] {period}m 缓存读取失败，将重新获取：{exc}",flush=True)
-
-    market="1" if str(symbol).startswith(("6","9")) else "0"
-    url="https://push2his.eastmoney.com/api/qt/stock/kline/get"
-    params={
-        "secid":f"{market}.{symbol}","fields1":"f1,f2,f3,f4,f5,f6",
-        "fields2":"f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
-        "klt":str(period),"fqt":"0",
-        "beg":available_start.strftime("%Y%m%d"),
-        "end":requested_end.strftime("%Y%m%d"),
-        "lmt":"10000","ut":"fa5fd1943c7b386f172d6893dbfba10b",
-    }
-    headers={"User-Agent":"Mozilla/5.0","Referer":"https://quote.eastmoney.com/"}
-    last_error=None
-    for attempt in range(2):
-        try:
-            # 五个周期之间低频串行请求，不并发、不调用第二套接口兜底。
-            if attempt or period != 1:
-                time.sleep(15)
-            response=requests.get(url,params=params,headers=headers,timeout=30)
-            response.raise_for_status()
-            payload=response.json()
-            data=payload.get("data") or {}
-            rows=data.get("klines") or []
-            if not rows:
-                raise RuntimeError(f"Eastmoney {period}m 返回空数据: {payload}")
-            parsed=[row.split(",") for row in rows]
-            fresh=pd.DataFrame(parsed,columns=[
-                "datetime","open","close","high","low","volume","amount",
-                "amplitude","pct_change","change","turnover"])
-            fresh=canonicalize(fresh)
-            break
-        except Exception as exc:
-            last_error=exc
-            msg=str(exc).lower()
-            if "429" in msg or "rate" in msg or "remote end closed" in msg:
-                raise RuntimeError(
-                    f"{period}m 行情接口疑似限流/断连，已停止后续请求以免加重限制。"
-                    f"已保留已有缓存 {cached}；稍后重跑可继续。原始错误：{exc}"
-                ) from exc
-            if attempt==1:
-                raise RuntimeError(f"{period}m 行情请求失败：{exc}") from exc
-            time.sleep(60)
-    else:
-        raise RuntimeError(f"{period}m 行情请求失败：{last_error}")
-
-    merged=pd.concat([old,fresh],ignore_index=True) if not old.empty else fresh
-    merged=canonicalize(merged)
-    merged=merged[(merged.datetime>=requested_start)&(merged.datetime<=requested_end)]
-    merged.to_csv(cached,index=False,encoding="utf-8-sig")
-    print(f"[DATA] {period}m 本次新增={len(fresh)} 合并后={len(merged)} "
-          f"{merged.datetime.min()} -> {merged.datetime.max()}",flush=True)
-    if merged.empty:
-        raise RuntimeError(f"{period}m 合并缓存后没有有效行情数据")
-    return merged
+    """Free-source policy: BaoStock for 5/15/30/60m; 1m is optional cache-only."""
+    from src.irdpg.data.baostock_provider import load_or_fetch
+    try:
+        frame = load_or_fetch(symbol, period, start, end, data_dir)
+    except Exception as exc:
+        # Keep a usable local cache when a remote provider fails.
+        cached = Path(data_dir) / f"{symbol}_{period}min_unadjusted.csv"
+        if cached.exists():
+            try:
+                frame = canonicalize(pd.read_csv(cached))
+                print(f"[WARN] {period}m BaoStock failed; using cached rows={len(frame)}: {exc}", flush=True)
+                return frame
+            except Exception:
+                pass
+        print(f"[WARN] {period}m unavailable; continue with timeframe mask=0: {exc}", flush=True)
+        return pd.DataFrame(columns=["datetime", "open", "high", "low", "close", "volume", "amount"])
+    if frame.empty:
+        return frame
+    return canonicalize(frame)
 
 def period_frame(frame, period):
     f=frame.copy()
@@ -241,7 +181,12 @@ def main():
     frames={}
     for p in (1,5,15,30,60):
         frames[p]=fetch_period(a.symbol,p,a.start,end,a.data_dir)
-        print(f"[DATA] {p}m rows={len(frames[p])} {frames[p].datetime.iloc[0]} -> {frames[p].datetime.iloc[-1]}",flush=True)
+        if frames[p].empty:
+            print(f"[DATA] {p}m rows=0 (unavailable; availability mask will be 0)",flush=True)
+        else:
+            print(f"[DATA] {p}m rows={len(frames[p])} {frames[p].datetime.iloc[0]} -> {frames[p].datetime.iloc[-1]}",flush=True)
+    if frames[5].empty:
+        raise RuntimeError("BaoStock 5-minute base data unavailable; cannot train without real execution bars.")
     base,X,feature_names=align_periods(frames)
     # Require usable synchronized observations and reject invalid execution prices.
     valid=np.isfinite(X).all(1)&(base.open.to_numpy()>0)&(base.close.to_numpy()>0)
@@ -276,7 +221,7 @@ def main():
         "training_episodes":a.episodes,"demo_episodes":a.demo_episodes,
         "device":str(agent.device),"oos_metrics":performance_metrics(curve),
         "training_log":logs[-10:],
-        "data_limitations":"AkShare/Eastmoney minute history is range-limited and may not provide 1m data over the same span as 5/15/30/60m. Backward-asof alignment uses only available past rows; missing raw features are zero-filled before train-only normalization and each timeframe has an explicit availability mask. No historical Level-2/order-book/tick/fund-flow/sector/fundamental data is fabricated.",
+        "data_limitations":"Free BaoStock supplies 5/15/30/60-minute bars; it does not supply 1-minute bars. The 1m input is cache-only and remains unavailable (mask=0) until a legitimate source/cache is provided. Backward-asof alignment uses only available past rows; missing timeframe features are zero-filled with an explicit availability mask. No Level-2/order-book/tick/fund-flow/sector/fundamental data is fabricated.",
         "execution_limitations":"Simplified single-stock intraday simulator; limit-lock masks are inferred from OHLC and 10% limit rate for 002600, not official limit-price metadata or queue position. No partial fills/market impact. Research only."}
     with open(out/"oos_report.json","w",encoding="utf-8") as f: json.dump(report,f,ensure_ascii=False,indent=2)
     # Export recurrent actor with explicit hidden state for mobile ONNX Runtime integration.
