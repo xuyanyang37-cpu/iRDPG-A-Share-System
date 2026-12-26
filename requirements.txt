@@ -3,3 +3,4 @@ pandas>=2.1
 PyYAML>=6.0
 torch>=2.2
 pytest>=8.0
+baostock>=0.8.9
