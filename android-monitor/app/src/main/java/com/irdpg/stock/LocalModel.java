@@ -40,7 +40,11 @@ public class LocalModel implements AutoCloseable {
             double stockWeight=action[0];
             double cashWeight=action[1];
             String stance=stockWeight>=0.65?"偏多观察":(stockWeight<=0.35?"空仓倾向":"中性观察");
-            cachedPrediction="iRDPG："+stance+"（股票权重 "+
+            // 第一行保留 Actor 的原始 Softmax 动作权重；第二行仅是便于阅读的中文解释，不覆盖模型输出。
+            cachedPrediction="iRDPG Actor原始输出：股票="+
+                    String.format(Locale.US,"%.4f",stockWeight)+"，现金="+
+                    String.format(Locale.US,"%.4f",cashWeight)+"\n"+
+                    "仓位解释："+stance+"（股票 "+
                     String.format(Locale.US,"%.1f",stockWeight*100)+"%，现金 "+
                     String.format(Locale.US,"%.1f",cashWeight*100)+"%）";
             return cachedPrediction;
