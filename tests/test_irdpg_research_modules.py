@@ -19,7 +19,7 @@ def test_dual_thrust_uses_previous_bars_for_threshold():
     assert result.buy_line.iloc[5:].notna().all()
 
 def test_hindsight_expert_is_simplex_and_training_label():
-    a=hindsight_intraday_expert([10,10],[10,12],[9,10],[9.1,11.9])
+    a=hindsight_intraday_expert([9,11],[10,12],[8,10],[9.1,11.9])
     assert np.allclose(a.sum(axis=1),1.0)
     assert np.allclose(a[0],[1.0,0.0])
     assert np.allclose(a[1],[0.0,1.0])
