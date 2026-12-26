@@ -252,6 +252,8 @@ def main():
         "execution_limitations":"Simplified single-stock intraday simulator; limit-lock masks are inferred from OHLC and 10% limit rate for 002600, not official limit-price metadata or queue position. No partial fills/market impact. Research only."}
     with open(out/"oos_report.json","w",encoding="utf-8") as f: json.dump(report,f,ensure_ascii=False,indent=2)
     # Export recurrent actor with explicit hidden state for mobile ONNX Runtime integration.
+    # Save the full training checkpoint before moving inference modules to CPU.
+    agent.save(out/"irdpg_checkpoint.pt")
     actor=ActorExport(agent.rnn.cpu().eval(),agent.actor.cpu().eval())
     obs=torch.zeros(1,15,cfg.obs_dim)
     hidden=torch.zeros(cfg.num_layers,1,cfg.hidden_dim)
@@ -260,8 +262,7 @@ def main():
         output_names=["portfolio_action","hidden_out"],
         dynamic_axes={"observation":{0:"batch",1:"sequence"},
           "hidden_in":{1:"batch"},"portfolio_action":{0:"batch"},
-          "hidden_out":{1:"batch"}},opset_version=17)
-    agent.save(out/"irdpg_checkpoint.pt")
+          "hidden_out":{1:"batch"}},opset_version=17,dynamo=False)
     np.savez_compressed(out/"normalization.npz",mean=mean,scale=scale)
     with open(out/"normalization.json","w",encoding="utf-8") as f:
         json.dump({"mean":mean.tolist(),"scale":scale.tolist()},f,ensure_ascii=False,indent=2)
