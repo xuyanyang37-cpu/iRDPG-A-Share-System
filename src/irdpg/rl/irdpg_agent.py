@@ -124,6 +124,16 @@ class IRDPGAgent:
         self.ou_state = np.zeros(config.action_dim, dtype=np.float32)
         self.rnn_hidden = None
 
+    def train(self):
+        self.rnn.train()
+        self.actor.train()
+        self.critic.train()
+
+    def eval(self):
+        self.rnn.eval()
+        self.actor.eval()
+        self.critic.eval()
+
     def reset_noise(self):
         self.ou_state.fill(0.0)
         self.rnn_hidden = None
