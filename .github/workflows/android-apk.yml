@@ -1,34 +1,59 @@
-name: Train model and build Android APK
+name: Train iRDPG model and build Android APK
 on:
   push:
     paths:
       - 'android-monitor/**'
+      - 'src/irdpg/**'
+      - 'examples/**'
       - '.github/workflows/android-apk.yml'
   workflow_dispatch:
 jobs:
-  train-and-build:
+  train-irdpg:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Install training dependencies
+      - name: Install iRDPG training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy pandas akshare onnx
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Train full recurrent iRDPG on aligned 1/5/15/30/60-minute bars
+        run: |
+          python examples/train_002600_multiframe_irdpg.py --symbol 002600 --episodes 30 --demo-episodes 5 --pretrain-updates 30
+      - name: Upload recurrent iRDPG model and OOS report
+        uses: actions/upload-artifact@v4
+        with:
+          name: iRDPG-002600-multiframe-trained
+          path: training-output/irdpg/
+          retention-days: 90
+  build-android:
+    runs-on: ubuntu-latest
+    needs: train-irdpg
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install legacy baseline dependency
         run: pip install numpy
-      - name: Download real 002600 daily/minute bars and train
+      - name: Train legacy Android classifier baseline
         run: python android-monitor/tools/train_002600.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build APK with trained model weights
+      - name: Build Android APK
         working-directory: android-monitor
         run: gradle assembleDebug --no-daemon
-      - name: Upload APK, trained weights and validation metrics
+      - name: Upload Android APK and baseline metrics
         uses: actions/upload-artifact@v4
         with:
-          name: iRDPG-StockMonitor-trained-debug
+          name: iRDPG-Android-debug
           path: |
             android-monitor/app/build/outputs/apk/debug/app-debug.apk
             android-monitor/app/src/main/assets/model_weights.json
