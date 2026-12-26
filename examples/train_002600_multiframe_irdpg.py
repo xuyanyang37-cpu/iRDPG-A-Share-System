@@ -37,7 +37,8 @@ def period_frame(frame, period):
     names=[f"{period}m_{n}" for n in
            ["ret1","ret5","intrabar","range","ma5_gap","ma20_gap","volume_ratio"]]
     for i,n in enumerate(names): f[n]=feats[:,i]
-    keep=["datetime"]+names
+    f[f"{period}m_available"]=1.0
+    keep=["datetime"]+names+[f"{period}m_available"]
     return f[keep]
 
 def align_periods(frames):
@@ -73,7 +74,7 @@ def weights_for(frame, bc=False):
     expert_frame=frame.copy()
     expert_frame['date']=pd.to_datetime(expert_frame['datetime'])
     expert_frame['symbol']='002600'
-    sig=dual_thrust_signals(expert_frame,lookback=240)
+    sig=dual_thrust_signals(expert_frame,lookback=48)
     pos=sig["expert_position"].to_numpy(np.float32)
     demo=np.column_stack([pos,1-pos]).astype(np.float32)
     labels=np.zeros_like(demo)
