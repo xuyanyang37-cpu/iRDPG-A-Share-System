@@ -63,7 +63,10 @@ def make_env(base,X,start,end):
         episode_start=0,episode_end=end-start-1)
 
 def weights_for(frame, bc=False):
-    sig=dual_thrust_signals(frame,lookback=20)
+    expert_frame=frame.copy()
+    expert_frame['date']=pd.to_datetime(expert_frame['datetime'])
+    expert_frame['symbol']='002600'
+    sig=dual_thrust_signals(expert_frame,lookback=20)
     pos=sig["expert_position"].to_numpy(np.float32)
     demo=np.column_stack([pos,1-pos]).astype(np.float32)
     labels=np.zeros_like(demo)
