@@ -1,14 +1,13 @@
 package com.irdpg.stock;
 
 import android.content.Context;
-import com.microsoft.onnxruntime.OnnxTensor;
-import com.microsoft.onnxruntime.OrtEnvironment;
-import com.microsoft.onnxruntime.OrtSession;
+import ai.onnxruntime.OnnxTensor;
+import ai.onnxruntime.OrtEnvironment;
+import ai.onnxruntime.OrtSession;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.nio.FloatBuffer;
 import java.util.HashMap;
 import java.util.Map;
 
