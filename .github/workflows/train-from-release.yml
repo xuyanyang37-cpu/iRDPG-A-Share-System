@@ -127,8 +127,8 @@ jobs:
             "workflow_run_id":os.environ["GITHUB_RUN_ID"],
             "workflow_attempt":os.environ["GITHUB_RUN_ATTEMPT"],
             "requested_model":{"architecture":"GRU","num_layers":2,"hidden_dim":512},
-            "training":{"episodes":30,"train_ratio":0.8,"demo_episodes":10,
-                        "pretrain_updates":50,"updates_per_episode":3,"batch_size":4,
+            "training":{"episodes":30,"train_ratio":0.8,"demo_episodes":8,
+                        "pretrain_updates":40,"updates_per_episode":3,"batch_size":4,
                         "seed":42,"max_assets":100},
             "warning":"Current index constituents are backfilled to 2020; survivorship/look-ahead bias is present."
           }
@@ -149,8 +149,8 @@ jobs:
             --train-ratio 0.8 \
             --max-assets 100 \
             --episodes 30 \
-            --demo-episodes 10 \
-            --pretrain-updates 50 \
+            --demo-episodes 8 \
+            --pretrain-updates 40 \
             --updates-per-episode 3 \
             --batch-size 4 \
             --hidden-dim 512 \
