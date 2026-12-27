@@ -111,6 +111,8 @@ def main():
     metrics = report["iRDPG"]
     manifest = {
         "version": "1.0.2-gru4-multistock",
+        "feature_columns": ["ret1", "ret5", "intraday", "range", "ma5_gap", "ma20_gap", "relative_volume", "turnover_pct"],
+        "feature_normalization": "training-split mean/std; clip normalized values to [-10, 10]",
         "algorithm": report.get("algorithm", "iRDPG multi-asset portfolio research"),
         "architecture": "GRU",
         "num_layers": cfg.num_layers,
