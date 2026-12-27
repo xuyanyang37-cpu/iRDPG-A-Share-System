@@ -34,3 +34,16 @@ def test_limit_up_lock_blocks_buy():
     env.reset()
     _,_,_,_,info=env.step(np.array([.5,0,.5]))
     assert info["shares"][0]==0
+
+def test_executed_portfolio_cash_exposure_and_turnover_metrics():
+    env=make_env()
+    env.reset()
+    _,_,_,_,info=env.step(np.array([.4,.4,.2]))
+    assert 0.0 <= info["cash_weight"] <= 1.0
+    assert 0.0 <= info["stock_exposure"] <= 1.0
+    assert np.isclose(info["cash_weight"] + info["stock_exposure"],1.0)
+    assert info["active_positions"] == 2
+    assert info["buy_notional"] > 0.0
+    assert info["sell_notional"] == 0.0
+    assert info["turnover"] > 0.0
+    assert np.isclose(info["turnover"],info["traded_notional"]/100000.0)

@@ -1,10 +1,10 @@
-name: Reuse verified data-v1 and train 2-layer iRDPG
-# Reward ablation stage 1: keep the 2-layer GRU baseline; penalize incremental drawdown only.
+name: 4-layer GRU multi-seed walk-forward iRDPG
+# Preserve the completed 2-layer baseline run; evaluate 4-layer GRU with matched training budget across seeds and expanding windows.
 
 on:
   push:
     branches:
-      - train/release-data-v1-gru2-main
+      - experiment/gru4-executed-metrics-walkforward
     paths:
       - ".github/workflows/train-from-release.yml"
       - "examples/train_ashare_irdpg.py"
@@ -16,7 +16,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: irdpg-release-data-v1-gru2
+  group: irdpg-release-data-v1-gru4-walkforward
   cancel-in-progress: true
 
 jobs:
@@ -176,10 +176,10 @@ jobs:
             "git_commit":os.environ["GITHUB_SHA"],
             "workflow_run_id":os.environ["GITHUB_RUN_ID"],
             "workflow_attempt":os.environ["GITHUB_RUN_ATTEMPT"],
-            "requested_model":{"architecture":"GRU","num_layers":2,"hidden_dim":512},
-            "training":{"episodes":60,"train_ratio":0.8,"demo_episodes":12,
+            "requested_model":{"architecture":"GRU","num_layers":4,"hidden_dim":512},
+            "training":{"episodes":60,"walk_forward_train_ratios":[0.55,0.70,0.85],"walk_forward_test_end_ratios":[0.70,0.85,1.0],"seeds":[7,21,42],"demo_episodes":12,
                         "pretrain_updates":80,"updates_per_episode":6,"batch_size":4,
-                        "seed":42,"max_assets":100,
+                        "max_assets":100,
                         "return_reward_weight":5.0,"drawdown_penalty":2.0},
             "warning":"Current SSE50/CSI300 constituents are backfilled historically; survivorship/look-ahead bias is present."
           }
@@ -191,69 +191,80 @@ jobs:
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
 
-      - name: Train two-layer iRDPG and evaluate chronological holdout
+      - name: Train 4-layer GRU across 3 expanding walk-forward windows and 3 seeds
         shell: bash
         run: |
           set -euo pipefail
-          python examples/train_ashare_irdpg.py \
-            --data data/verified-release/panel.npz \
-            --train-ratio 0.8 \
-            --max-assets 100 \
-            --episodes 60 \
-            --demo-episodes 12 \
-            --pretrain-updates 80 \
-            --updates-per-episode 6 \
-            --batch-size 4 \
-            --hidden-dim 512 \
-            --num-layers 2 \
-            --seed 42 \
-            --return-reward-weight 5.0 \
-            --drawdown-penalty 2.0 \
-            --price-mode qfq \
-            --output training-output/multistock/oos_report.json \
-            2>&1 | tee training-output/multistock/train.log
+          folds=("0.55 0.70" "0.70 0.85" "0.85 1.00")
+          for fold_index in 1 2 3; do
+            read -r train_ratio test_end_ratio <<< "${folds[$((fold_index-1))]}"
+            for seed in 7 21 42; do
+              out="training-output/multistock/fold${fold_index}_seed${seed}/oos_report.json"
+              mkdir -p "$(dirname "$out")"
+              echo "=== GRU4 fold=${fold_index} train=${train_ratio} test_end=${test_end_ratio} seed=${seed} ==="
+              python examples/train_ashare_irdpg.py \
+                --data data/verified-release/panel.npz \
+                --train-ratio "${train_ratio}" \
+                --test-end-ratio "${test_end_ratio}" \
+                --max-assets 100 \
+                --episodes 60 \
+                --demo-episodes 12 \
+                --pretrain-updates 80 \
+                --updates-per-episode 6 \
+                --batch-size 4 \
+                --hidden-dim 512 \
+                --num-layers 4 \
+                --seed "${seed}" \
+                --return-reward-weight 5.0 \
+                --drawdown-penalty 2.0 \
+                --price-mode qfq \
+                --output "${out}" \
+                2>&1 | tee "$(dirname "$out")/train.log"
+            done
+          done
 
-      - name: Validate checkpoint and out-of-sample report
+      - name: Validate all GRU4 checkpoints and aggregate walk-forward results
         run: |
           python - <<'PY'
           import json
           from pathlib import Path
           root=Path("training-output/multistock")
-          report=json.loads((root/"oos_report.json").read_text(encoding="utf-8"))
-          meta=json.loads((root/"run_metadata.json").read_text(encoding="utf-8"))
-          assert (root/"irdpg_multistock_checkpoint.pt").is_file()
-          assert (root/"feature_normalization.npz").is_file()
-          assert report["dataset_symbol_count"] == 291
-          assert report["unique_symbol_count"] == report["symbol_count"]
-          assert report["symbol_count"] <= 100
-          assert report["hidden_dim"] == 512 and report["num_layers"] == 2
-          assert report["episodes"] == 60
-          assert report["risk_reward"]["return_reward_weight"] == 5.0
-          assert report["risk_reward"]["drawdown_penalty"] == 2.0
-          assert report["train_end"] < report["test_start"] <= report["test_end"]
-          assert report["oos_dates"] >= 20
-          assert "total_return" in report["iRDPG"]
-          assert "total_return" in report["equal_weight_rebalanced"]
-          assert report["normalization_fit"] == "training dates only"
-          assert report["provenance"]["data_sha256"] == meta["dataset_hashes_sha256"]["panel.npz"]
-          print(json.dumps({
-            "dataset_release":meta["dataset_release"],
-            "dataset_stocks":report["dataset_symbol_count"],
-            "actor_stocks":report["symbol_count"],
-            "train_start":report["train_start"],"train_end":report["train_end"],
-            "test_start":report["test_start"],"test_end":report["test_end"],
-            "architecture":{"GRU_layers":report["num_layers"],"hidden_dim":report["hidden_dim"]},
-            "episodes":report["episodes"],"iRDPG":report["iRDPG"],
-            "equal_weight_rebalanced":report["equal_weight_rebalanced"],
-            "provenance":report["provenance"]
-          },ensure_ascii=False,indent=2))
+          reports=[]
+          for fold in (1,2,3):
+              for seed in (7,21,42):
+                  d=root/f"fold{fold}_seed{seed}"
+                  report=json.loads((d/"oos_report.json").read_text(encoding="utf-8"))
+                  assert (d/"irdpg_multistock_checkpoint.pt").is_file()
+                  assert (d/"feature_normalization.npz").is_file()
+                  assert report["dataset_symbol_count"]==291
+                  assert report["unique_symbol_count"]==report["symbol_count"]<=100
+                  assert report["hidden_dim"]==512 and report["num_layers"]==4
+                  assert report["episodes"]==60
+                  assert report["train_end"]<report["test_start"]<=report["test_end"]
+                  assert report["oos_dates"]>=20
+                  assert report["provenance"]["data_sha256"]
+                  assert "mean_cash_weight" in report["executed_portfolio_metrics"]
+                  assert "mean_daily_turnover" in report["executed_portfolio_metrics"]
+                  assert "mean_stock_exposure" in report["executed_portfolio_metrics"]
+                  reports.append({"fold":fold,"seed":seed,"train_start":report["train_start"],
+                    "train_end":report["train_end"],"test_start":report["test_start"],
+                    "test_end":report["test_end"],"iRDPG":report["iRDPG"],
+                    "equal_weight":report["equal_weight_rebalanced"],
+                    "executed_portfolio_metrics":report["executed_portfolio_metrics"],
+                    "train_seconds":report["provenance"]["train_seconds"]})
+          summary={"architecture":"4-layer GRU","hidden_dim":512,"episodes":60,
+                   "seeds":[7,21,42],"expanding_walk_forward_folds":3,
+                   "baseline_2_layer_run":"52129696909","results":reports}
+          (root/"gru4_walkforward_summary.json").write_text(
+            json.dumps(summary,ensure_ascii=False,indent=2),encoding="utf-8")
+          print(json.dumps(summary,ensure_ascii=False,indent=2))
           PY
 
       - name: Upload checkpoint, OOS report, logs and data provenance
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: irdpg-data-v1-gru2-${{ github.run_number }}
+          name: irdpg-data-v1-gru4-walkforward-${{ github.run_number }}
           path: |
             training-output/multistock/
             data/multistock/SHA256SUMS

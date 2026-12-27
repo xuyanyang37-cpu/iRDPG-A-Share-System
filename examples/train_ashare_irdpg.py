@@ -81,14 +81,16 @@ def evaluate(agent, env):
     agent.reset_noise()
     equity = [env.equity]
     actions = []
+    execution = []
     while True:
         action = agent.act(obs, explore=False)
         actions.append(action.copy())
         obs, _, terminated, truncated, info = env.step(action)
         equity.append(float(info["equity"]))
+        execution.append(info)
         if terminated or truncated:
             break
-    return np.asarray(equity), np.asarray(actions)
+    return np.asarray(equity), np.asarray(actions), execution
 
 
 def equal_weight_curve(env):
@@ -112,6 +114,8 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--data", required=True)
     p.add_argument("--train-ratio", type=float, default=0.8)
+    p.add_argument("--test-end-ratio", type=float, default=1.0,
+                   help="本滚动窗口测试集结束比例；与 train-ratio 配合形成扩展窗口")
     p.add_argument("--max-assets", type=int, default=100,
                    help="最多训练100只候选股；按训练期成交额排序，避免5000维组合Actor失控")
     p.add_argument("--episodes", type=int, default=30)
@@ -140,7 +144,10 @@ def main():
     if len(set(map(str, data["symbols"]))) != dataset_N:
         raise ValueError("股票池存在重复代码，拒绝训练")
     train_end = int(T * a.train_ratio)
-    if train_end < 60 or T - train_end < 20:
+    test_end = int(T * a.test_end_ratio)
+    if not (0.0 < a.train_ratio < a.test_end_ratio <= 1.0):
+        raise ValueError("必须满足 0 < train-ratio < test-end-ratio <= 1")
+    if train_end < 60 or test_end - train_end < 20:
         raise ValueError("训练/样本外数据不足；至少需要60个训练日和20个测试日")
     if a.max_assets < 10 or a.max_assets > 100:
         raise ValueError("--max-assets 必须在10到100之间；组合Actor当前最多支持100只候选股")
@@ -224,14 +231,24 @@ def main():
     # Dropout must be off during out-of-sample inference.
     agent.eval()
     # Chronological holdout: test actions and fills occur only after train_end.
-    test_env = make_env(data, train_end - 1, T, episode_start=0,
-                        episode_end=T - train_end,
+    test_env = make_env(data, train_end - 1, test_end, episode_start=0,
+                        episode_end=test_end - train_end,
                         max_positions=max_positions, max_weight=max_weight)
-    equity, actions = evaluate(agent, test_env)
-    baseline_env = make_env(data, train_end - 1, T, episode_start=0,
-                            episode_end=T - train_end,
+    equity, actions, execution = evaluate(agent, test_env)
+    baseline_env = make_env(data, train_end - 1, test_end, episode_start=0,
+                            episode_end=test_end - train_end,
                             max_positions=N, max_weight=1.0 / N)
     baseline = equal_weight_curve(baseline_env)
+    execution_metrics = {
+        "mean_cash_weight": float(np.mean([x["cash_weight"] for x in execution])),
+        "mean_stock_exposure": float(np.mean([x["stock_exposure"] for x in execution])),
+        "mean_active_positions": float(np.mean([x["active_positions"] for x in execution])),
+        "mean_daily_turnover": float(np.mean([x["turnover"] for x in execution])),
+        "annualized_turnover": float(np.mean([x["turnover"] for x in execution]) * 252.0),
+        "total_buy_notional": float(sum(x["buy_notional"] for x in execution)),
+        "total_sell_notional": float(sum(x["sell_notional"] for x in execution)),
+        "max_actual_stock_weight": float(max(np.max(x["actual_weights"][:-1]) for x in execution)),
+    }
 
     out = Path(a.output)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -250,12 +267,13 @@ def main():
                         "return_reward_weight":a.return_reward_weight,
                         "drawdown_penalty":a.drawdown_penalty},
         "demo_episodes": a.demo_episodes, "pretrain_updates": a.pretrain_updates,
-        "train_dates": train_end, "oos_dates": T - train_end,
+        "train_dates": train_end, "oos_dates": test_end - train_end,
         "train_start": str(pd.to_datetime(data["dates"][0])),
         "train_end": str(pd.to_datetime(data["dates"][train_end - 1])),
         "test_start": str(pd.to_datetime(data["dates"][train_end])),
-        "test_end": str(pd.to_datetime(data["dates"][-1])),
+        "test_end": str(pd.to_datetime(data["dates"][test_end - 1])),
         "iRDPG": performance_metrics(equity),
+        "executed_portfolio_metrics": execution_metrics,
         "equal_weight_rebalanced": performance_metrics(baseline),
         "oos_action_mean": actions.mean(axis=0).tolist(),
         "oos_stock_weight_std_mean": float(actions[:, :-1].std(axis=0).mean()),
@@ -273,6 +291,7 @@ def main():
                        "stamp_tax_rate": 0.0005, "transfer_fee_rate": 0.00001,
                        "slippage_rate": 0.001, "lot_size": 100},
         "benchmark_definition": "equal weight over selected symbols, rebalanced daily inside the same cost-bearing simulator",
+        "baseline_reference": "2-layer GRU seed=42 single-holdout baseline is preserved in prior run 52129696909; this run is the 4-layer comparison, not a replacement.",
         "expert_labels": "causal Dual-Thrust only; no hindsight labels",
         "limitations": [
             "UNIVERSE IS NOT POINT-IN-TIME: index constituents are today's list applied back to the start date, which injects survivorship/look-ahead bias and inflates any OOS result.",
