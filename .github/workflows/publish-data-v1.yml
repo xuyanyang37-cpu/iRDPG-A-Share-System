@@ -1,0 +1,124 @@
+name: Publish dataset release (data-v1)
+
+# 只在人工点按钮时运行；不在任何 push 上自动触发，避免产生未经确认的训练/数据产物。
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag"
+        required: true
+        default: "data-v1"
+      start_date:
+        description: "Daily history start date YYYYMMDD"
+        required: true
+        default: "20200101"
+      end_date:
+        description: "Daily history end date YYYYMMDD"
+        required: true
+        default: ""
+      publish:
+        description: "Type true to actually create the Release (false = build and verify only)"
+        required: true
+        default: "false"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install data dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy pandas akshare requests baostock
+
+      - name: Collect SSE50 + CSI300 panel (qfq, limit locks, suspended mask)
+        env:
+          START: ${{ inputs.start_date }}
+          END: ${{ inputs.end_date }}
+        run: |
+          END_ARG=""
+          if [ -n "$END" ]; then END_ARG="--end $END"; fi
+          python examples/build_ashare_universe.py \
+            --universe index \
+            --adjust qfq \
+            --start "$START" $END_ARG \
+            --data-dir data/sse50_csi300
+
+      - name: Verify panel and compute checksums
+        id: verify
+        run: |
+          python - <<'PY'
+          import json, hashlib, pathlib
+          import numpy as np
+          d = pathlib.Path("data/sse50_csi300")
+          p = np.load(d / "panel.npz", allow_pickle=True)
+          meta = json.loads((d / "universe_manifest.json").read_text())
+          required = {"adj_factor", "limit_up_locked", "limit_down_locked", "suspended"}
+          missing = required - set(p.files)
+          if missing:
+              raise SystemExit(f"panel missing required arrays: {sorted(missing)}")
+          print("symbols", p["symbols"].shape, "dates", p["dates"].shape)
+          print("coverage", meta["panel_quality"]["mean_coverage_after_listing"])
+          print("limit locks up/down", meta["limit_up_locked_days"], meta["limit_down_locked_days"])
+          lines = []
+          for name in ("panel.npz", "universe_manifest.json", "daily_long.csv"):
+              f = d / name
+              h = hashlib.sha256()
+              with open(f, "rb") as fh:
+                  for chunk in iter(lambda: fh.read(1 << 20), b""):
+                      h.update(chunk)
+              lines.append(f"{h.hexdigest()}  {name}  {f.stat().st_size} bytes")
+          out = "\n".join(lines)
+          print(out)
+          pathlib.Path("SHA256SUMS.txt").write_text(out + "\n")
+          pathlib.Path("release-notes.md").write_text(
+              "iRDPG A-share panel\n\n"
+              f"- symbols: {meta['symbol_count']} (SSE50 {meta['source_counts']['SSE50']} + CSI300 {meta['source_counts']['CSI300']}, "
+              f"duplicates removed {meta['duplicates_removed']})\n"
+              f"- date range: {meta['actual_panel_date_start']} ~ {meta['actual_panel_date_end']} "
+              f"({meta['calendar_date_count']} sessions)\n"
+              f"- coverage: {meta['panel_quality']['mean_coverage_after_listing']}\n"
+              f"- provider counts: {meta['provider_counts']}\n"
+              f"- missing sessions after listing: {meta['panel_quality']['missing_sessions_after_listing']}\n"
+              f"- duplicate rows removed: {meta['panel_quality']['duplicate_daily_rows_removed']}\n"
+              f"- limit locks: up {meta['limit_up_locked_days']} / down {meta['limit_down_locked_days']}\n"
+              f"- adjust policy: {meta['adjust_policy']}\n"
+              f"- universe caveat: {meta['universe_asof']}\n"
+              f"- generated commit: {__import__('os').environ.get('GITHUB_SHA','unknown')}\n\n"
+              "SHA256SUMS.txt is attached; verify with `sha256sum -c SHA256SUMS.txt`.\n"
+          )
+          PY
+
+      - name: Upload build artifact (always, for inspection)
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-${{ inputs.tag }}
+          path: |
+            data/sse50_csi300/panel.npz
+            data/sse50_csi300/universe_manifest.json
+            SHA256SUMS.txt
+            release-notes.md
+
+      - name: Create release
+        if: ${{ inputs.publish == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          name: "iRDPG A-share panel ${{ inputs.tag }} (SSE50 + CSI300)"
+          body_path: release-notes.md
+          files: |
+            data/sse50_csi300/panel.npz
+            data/sse50_csi300/universe_manifest.json
+            data/sse50_csi300/daily_long.csv
+            SHA256SUMS.txt
+          draft: false
+          prerelease: false
