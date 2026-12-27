@@ -120,20 +120,30 @@ def main():
     train_end = int(T * a.train_ratio)
     if train_end < 60 or T - train_end < 20:
         raise ValueError("训练/样本外数据不足；至少需要60个训练日和20个测试日")
-    if a.max_assets < 10:
-        raise ValueError("--max-assets 至少为10")
-    # 组合 Actor 输出 N+1 个动作；全市场数据先保留在数据集，再只用训练区成交额
-    # 选出流动性最高的候选股，避免用未来测试期信息筛股，也避免5000维动作空间。
+    if a.max_assets < 10 or a.max_assets > 100:
+        raise ValueError("--max-assets 必须在10到100之间；组合Actor当前最多支持100只候选股")
+    # 组合 Actor 输出 N+1 个动作；全市场数据先保留在数据集，再只用训练区流动性
+    # 选股。优先用成交额，若数据源没有有效成交额则退回成交量，不读取测试期数据。
+    def training_liquidity_score(key):
+        values=np.asarray(data[key][:train_end],dtype=np.float64)
+        valid=np.isfinite(values)&(values>0)
+        if "suspended" in data:
+            valid &= ~np.asarray(data["suspended"][:train_end],dtype=bool)
+        count=valid.sum(axis=0)
+        total=np.where(valid,values,0.0).sum(axis=0)
+        score=np.divide(total,count,out=np.zeros(dataset_N,dtype=np.float64),where=count>0)
+        return score
     if "amount" in data:
-        liquidity_source = np.asarray(data["amount"][:train_end], dtype=np.float64)
-    elif "volume" in data:
-        liquidity_source = np.asarray(data["volume"][:train_end], dtype=np.float64)
+        liquidity_score=training_liquidity_score("amount")
+        liquidity_method="highest mean daily traded amount within training dates only"
     else:
-        liquidity_source = np.asarray(data["features"][:train_end, :, 6], dtype=np.float64)
-    if "suspended" in data:
-        liquidity_source = np.where(data["suspended"][:train_end], np.nan, liquidity_source)
-    liquidity_score = np.nanmean(liquidity_source, axis=0)
-    liquidity_score = np.nan_to_num(liquidity_score, nan=0.0, posinf=0.0, neginf=0.0)
+        liquidity_score=np.zeros(dataset_N,dtype=np.float64)
+        liquidity_method="highest mean daily volume within training dates only"
+    if not np.any(liquidity_score>0) and "volume" in data:
+        liquidity_score=training_liquidity_score("volume")
+        liquidity_method="highest mean daily volume within training dates only (amount unavailable)"
+    if not np.any(liquidity_score>0):
+        raise ValueError("训练期成交额/成交量均无有效正数，拒绝按股票代码顺序伪造流动性候选池")
     selected = np.argsort(liquidity_score)[::-1][:min(a.max_assets, dataset_N)]
     for key in ("features", "open", "high", "low", "close", "suspended", "volume", "amount"):
         if key in data:
@@ -190,7 +200,7 @@ def main():
         "algorithm": "iRDPG multi-asset portfolio research",
         "symbols": list(map(str, data["symbols"])), "symbol_count": N,
         "dataset_symbol_count": int(dataset_N),
-        "candidate_selection": {"method":"highest mean daily traded amount within training dates only" if "amount" in raw.files else "highest mean daily volume within training dates only", "max_assets":int(a.max_assets), "selected_mean_liquidity_score":liquidity_score[selected].tolist()},
+        "candidate_selection": {"method":liquidity_method, "max_assets":int(a.max_assets), "selected_mean_liquidity_score":liquidity_score[selected].tolist()},
         "unique_symbol_count": len(set(map(str, data["symbols"]))),
         "feature_count": F, "hidden_dim": cfg.hidden_dim,
         "num_layers": cfg.num_layers, "episodes": a.episodes,
