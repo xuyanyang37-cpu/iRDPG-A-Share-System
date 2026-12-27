@@ -71,8 +71,8 @@ jobs:
         run: |
           python examples/train_291_single_stock_irdpg.py \
             --data data/panel.npz \
-            --episodes "\${{ inputs.episodes }}" \
-            --demo-episodes "\${{ inputs.demo_episodes }}" \
+            --episodes "${{ inputs.episodes }}" \
+            --demo-episodes "${{ inputs.demo_episodes }}" \
             --pretrain-updates 30 \
             --updates-per-episode 2 \
             --batch-size 2 \
@@ -80,7 +80,7 @@ jobs:
             --episode-length 128 \
             --hidden-dim 256 \
             --num-layers 4 \
-            --device "\${{ inputs.device }}" \
+            --device "${{ inputs.device }}" \
             --output-dir artifacts/irdpg-single-stock
 
       - name: Upload trained model and report
