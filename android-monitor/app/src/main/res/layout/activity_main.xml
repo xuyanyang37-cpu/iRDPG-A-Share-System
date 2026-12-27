@@ -23,5 +23,5 @@
         <LinearLayout android:id="@+id/stock_list" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
     </ScrollView>
     <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:text="自选股保存在手机本地；后台每分钟轮询。当前训练模型数据范围请以训练报告为准，研究结果不构成买卖建议。" android:textColor="#9FB0C3"/>
+        android:text="自选股保存在手机本地；后台行情按批次轮询。每次手动刷新最多进行10只股票的AI分析。当前模型使用002600训练，其他股票为实验性推理，未经独立样本外验证，不构成买卖建议。" android:textColor="#9FB0C3"/>
 </LinearLayout>
