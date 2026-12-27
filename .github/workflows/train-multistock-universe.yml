@@ -11,6 +11,10 @@ on:
         description: "Daily history start date YYYYMMDD"
         required: true
         default: "20200101"
+      end_date:
+        description: "Daily history end date YYYYMMDD"
+        required: true
+        default: "20261227"
       max_stocks:
         description: "Maximum portfolio universe size (500 includes all index constituents plus white-chip additions when available)"
         required: true
@@ -43,6 +47,7 @@ jobs:
         run: |
           python examples/build_ashare_universe.py \
             --start "${{ inputs.start_date || '20200101' }}" \
+            --end "${{ inputs.end_date || '20261227' }}" \
             --max-stocks "${{ inputs.max_stocks || '500' }}" \
             --delay 0.15 \
             --data-dir data/multistock
