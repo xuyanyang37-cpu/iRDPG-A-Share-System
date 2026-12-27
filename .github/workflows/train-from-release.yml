@@ -64,6 +64,17 @@ jobs:
           EOF
           sha256sum --check data/multistock/SHA256SUMS
 
+      - name: Inspect the published long-table schema
+        run: |
+          python - <<'PY'
+          import pandas as pd
+          from pathlib import Path
+          p=Path("data/multistock/daily_long.csv")
+          sample=pd.read_csv(p,nrows=3)
+          print("daily_long.csv columns:", list(sample.columns))
+          print(sample.head(3).to_string(index=False))
+          PY
+
       - name: Validate panel structure and release manifest
         run: |
           python - <<'PY'
