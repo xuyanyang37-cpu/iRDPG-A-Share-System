@@ -236,7 +236,7 @@ class IRDPGAgent:
             with torch.no_grad():
                 # Include the first current observation so each target hidden
                 # state contains the complete preceding episode history.
-                target_input = torch.cat((O[:, :1, :], N.squeeze(2)), dim=1)
+                target_input = torch.cat((O.squeeze(2)[:, :1, :], N.squeeze(2)), dim=1)
                 target_sequence, _ = self.rnn_target(target_input)
                 next_features = target_sequence[:, 1:, :]
         else:
