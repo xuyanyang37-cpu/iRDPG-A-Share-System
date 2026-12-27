@@ -33,7 +33,7 @@ def white_chip_pass(code, years):
         cols = list(frame.columns)
         roe_col = next((c for c in cols if "净资产收益率" in str(c) or str(c).upper() == "ROE"), None)
         profit_col = next((c for c in cols if "净利润" in str(c) and "增长" not in str(c)), None)
-        cash_col = next((c for c in cols if "经营活动产生的现金流量净额" in str(c) or "经营现金流量净额" in str(c)), None)
+        cash_col = next((c for c in cols if "经营活动产生的现金流量净额" in str(c) or "经营现金流量净额" in str(c) or "每股经营现金流" in str(c)), None)
         date_col = next((c for c in cols if "日期" in str(c) or "报告期" in str(c)), None)
         if not all((roe_col, profit_col, cash_col)):
             return False, "required_financial_fields_unavailable"
@@ -149,7 +149,7 @@ def main():
       "duplicates_removed":int(len(s50)+len(c300)+len(white)-len(set(s50)|set(c300)|set(white))),
       "source_counts":{"SSE50":len(s50),"CSI300":len(c300),"WHITE_CHIP_passed":len(white)},
       "date_start":str(dates.min().date()),"date_end":str(dates.max().date()),
-      "white_chip_rule":"3 annual records; each year net profit>0, ROE>=10%, operating cash flow>0; unavailable fields fail closed",
+      "white_chip_rule":"3 completed annual records; each year net profit>0, ROE>=10%, operating cash flow (or positive per-share operating cash flow proxy)>0; unavailable fields fail closed",
       "screen_log":screen_log,"loaded_symbols":syms}
     (out/"universe_manifest.json").write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding="utf-8")
     long[long.symbol.isin(syms)].to_csv(out/"daily_long.csv",index=False,encoding="utf-8-sig")
