@@ -31,12 +31,12 @@ public class LocalModel implements AutoCloseable {
                     }
                 }
             }
-            StringBuilder text=new StringBuilder("iRDPG组合Actor原始目标权重：\\n");
+            StringBuilder text=new StringBuilder("iRDPG组合Actor原始目标权重：\n");
             int count=Math.min(10,order.length);
             for(int i=0;i<count;i++) {
                 int k=order[i];
                 text.append(symbols[k]).append("  ")
-                    .append(String.format(Locale.US,"%.2f%%",weights[k]*100.0f)).append("\\n");
+                    .append(String.format(Locale.US,"%.2f%%",weights[k]*100.0f)).append("\n");
             }
             text.append("现金  ").append(String.format(Locale.US,"%.2f%%",weights[weights.length-1]*100.0f));
             return text.toString();
@@ -68,14 +68,14 @@ public class LocalModel implements AutoCloseable {
     /** 便于界面展示的三股约束结果；金额为估算值，不含交易费用和滑点。 */
     public String formatTopThree(PortfolioExecutionPolicy.Result result) {
         if (result == null) return "尚无有效组合推理结果";
-        StringBuilder out = new StringBuilder("GRU4模型前三持仓约束结果（研究建议，非自动下单）\\n");
+        StringBuilder out = new StringBuilder("GRU4模型前三持仓约束结果（研究建议，非自动下单）\n");
         for (PortfolioExecutionPolicy.Target t : result.targets) {
             out.append(t.symbol).append("  ").append(t.action)
                .append("  目标").append(t.targetShares).append("股")
                .append("  变化").append(t.shareDelta).append("股")
                .append("  目标金额").append(String.format(Locale.CHINA,"%.0f元",t.targetValue))
                .append("  Actor权重").append(String.format(Locale.US,"%.2f%%",t.rawModelWeight*100.0f))
-               .append("\\n");
+               .append("\n");
         }
         out.append("Actor原始现金权重：")
            .append(String.format(Locale.US,"%.2f%%",result.rawCashWeight*100.0f))
