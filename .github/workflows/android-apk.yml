@@ -75,6 +75,10 @@ jobs:
           test -s android-monitor/app/src/main/assets/irdpg/model_manifest.json
           cat android-monitor/app/src/main/assets/irdpg/model_manifest.json
 
+      - name: Run Android unit tests
+        working-directory: android-monitor
+        run: gradle testDebugUnitTest --no-daemon
+
       - name: Compile Android debug APK
         working-directory: android-monitor
         run: gradle assembleDebug --no-daemon
