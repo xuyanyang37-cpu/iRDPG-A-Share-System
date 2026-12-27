@@ -1,5 +1,5 @@
-name: Rebuild verified data-v1 and train 2-layer iRDPG
-# risk-target-cagr30-mdd8: start risk-shaped 60-episode run
+name: Reuse verified data-v1 and train 2-layer iRDPG
+# Reward ablation stage 1: keep the 2-layer GRU baseline; penalize incremental drawdown only.
 
 on:
   push:
