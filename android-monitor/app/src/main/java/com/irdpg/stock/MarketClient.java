@@ -30,6 +30,7 @@ public class MarketClient {
             if (d == null) throw new Exception("接口无数据，可能停牌、代码不支持或被限流");
             double p=d.optDouble("f43",0)/100.0, prev=d.optDouble("f60",0)/100.0;
             if(p<=0 || prev<=0) throw new Exception("行情价格字段无效");
+            stock.name=d.optString("f58",stock.name);
             stock.price=p; stock.previousClose=prev;
             stock.changePct=(p-prev)/prev*100.0;
             stock.high=d.optDouble("f44",0)/100.0; stock.low=d.optDouble("f45",0)/100.0;

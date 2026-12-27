@@ -1,0 +1,81 @@
+name: Build and train deduplicated A-share universe iRDPG
+
+on:
+  push:
+    branches: [feature/multistock-universe-training]
+  pull_request:
+    branches: [feature/all-stock-watchlist]
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: "Daily history start date YYYYMMDD"
+        required: true
+        default: "20200101"
+      max_stocks:
+        description: "Maximum portfolio universe size (500 includes all index constituents plus white-chip additions when available)"
+        required: true
+        default: "500"
+      episodes:
+        description: "Training episodes"
+        required: true
+        default: "30"
+
+permissions:
+  contents: read
+
+jobs:
+  train-multistock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Install research dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy pandas pyyaml pytest akshare baostock
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Build deduplicated SSE50 + CSI300 + white-chip universe
+        run: |
+          python examples/build_ashare_universe.py \
+            --start "${{ inputs.start_date || '20200101' }}" \
+            --max-stocks "${{ inputs.max_stocks || '500' }}" \
+            --data-dir data/multistock
+      - name: Validate panel and unique symbols
+        run: |
+          python - <<'PY'
+          import json, numpy as np
+          m=json.load(open("data/multistock/universe_manifest.json",encoding="utf-8"))
+          d=np.load("data/multistock/panel.npz",allow_pickle=True)
+          s=list(map(str,d["symbols"]))
+          assert len(s)==len(set(s)), "duplicate stock codes remain"
+          assert len(s)>=10 and d["features"].shape[1]==len(s)
+          assert d["open"].shape==d["close"].shape==d["high"].shape==d["low"].shape
+          print(json.dumps({"symbols":len(s),"date_count":len(d["dates"]),"sources":m["source_counts"],"duplicates_removed":m["duplicates_removed"]},ensure_ascii=False))
+          PY
+      - name: Train 6-layer 512-unit iRDPG and evaluate chronological holdout
+        run: |
+          python examples/train_ashare_irdpg.py \
+            --data data/multistock/panel.npz \
+            --episodes "${{ inputs.episodes || '30' }}" \
+            --demo-episodes 8 \
+            --pretrain-updates 40 \
+            --updates-per-episode 3 \
+            --batch-size 4 \
+            --hidden-dim 512 \
+            --num-layers 6 \
+            --output training-output/multistock/oos_report.json
+      - name: Upload dataset manifest, OOS report, and checkpoint
+        uses: actions/upload-artifact@v4
+        with:
+          name: irdpg-multistock-training-results
+          path: |
+            data/multistock/universe_manifest.json
+            data/multistock/panel.npz
+            training-output/multistock/oos_report.json
+            training-output/multistock/irdpg_multistock_checkpoint.pt
+            training-output/multistock/feature_normalization.npz
+          retention-days: 30
