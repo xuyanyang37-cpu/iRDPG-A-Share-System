@@ -8,9 +8,16 @@
 - Per-symbol: 285 symbols at the 1970-bar source cap; 6 later listings carry fewer bars with their true listing-start recorded in `minute_manifest.json`.
 - Volume unit: shares; amount unit: CNY (cross-checked against the daily panel, rounding only).
 
-## Archive
-- `minutes_60min_qfq_v1.tar.gz` (33 MB): 291 `<symbol>_60min.npz` + `minute_manifest.json` + `SHA256SUMS.txt` + `RELEASE_NOTES.md`.
-- Archive sha256: `e2589f5ab7ea474f06e2d33690f23de71e609a324e7591281a2b2373b2c03bd8`
+## Archive (split into two <25MB chunks)
+- `minutes_60min_qfq_v1.tar.gz.part_00` (20 MB) and `minutes_60min_qfq_v1.tar.gz.part_01` (13 MB).
+- Reassemble before extracting:
+
+```bash
+cat minutes_60min_qfq_v1.tar.gz.part_00 minutes_60min_qfq_v1.tar.gz.part_01 > minutes_60min_qfq_v1.tar.gz
+```
+
+- Reassembled archive sha256: `e2589f5ab7ea474f06e2d33690f23de71e609a324e7591281a2b2373b2c03bd8`
+- Archive contents: 291 `<symbol>_60min.npz` + `minute_manifest.json` + `SHA256SUMS.txt` + `RELEASE_NOTES.md`.
 - Per-file hashes: extract the archive, then verify with `sha256sum --check SHA256SUMS.txt`.
 
 ## Known limitations
