@@ -103,7 +103,7 @@ def main():
         code=norm_code(row[code_col]); name=str(row[name_col])
         if not code or "ST" in name.upper() or "退" in name: continue
         if code in pool: continue
-        ok,reason=white_chip_pass(code,[pd.Timestamp(a.end).year-2,pd.Timestamp(a.end).year-1,pd.Timestamp(a.end).year])
+        ok,reason=white_chip_pass(code,[pd.Timestamp(a.end).year-3,pd.Timestamp(a.end).year-2,pd.Timestamp(a.end).year-1])
         screen_log.append({"symbol":code,"name":name,"pass":ok,"reason":reason})
         if ok: white.append(code); pool.setdefault(code,set()).add("WHITE_CHIP")
         time.sleep(a.delay)
