@@ -6,6 +6,7 @@ import static org.junit.Assert.*;
 public class PortfolioAdapterTest {
     @Test public void builds903DimObservationFor100Assets() {
         float[][] features = new float[100][8];
+        features[0][0] = 50.0f;
         double[] mean = new double[8];
         double[] scale = new double[8];
         float[] weights = new float[100];
@@ -15,6 +16,7 @@ public class PortfolioAdapterTest {
         float[] obs = PortfolioObservationBuilder.build(
                 features, mean, scale, weights, 0.75f, 30000.0, 30000.0, 0.0);
         assertEquals(903, obs.length);
+        assertEquals(10.0f, obs[0], 1e-6f);
         assertEquals(0.10f, obs[800], 1e-6f);
         assertEquals(0.15f, obs[801], 1e-6f);
         assertEquals(0.75f, obs[900], 1e-6f);
