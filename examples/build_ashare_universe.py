@@ -10,23 +10,85 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import akshare as ak
+import requests
+import baostock as bs
+
+# Network resilience: retry transient TLS resets/timeouts before switching provider.
+def retry_call(fn, *args, attempts=4, base_delay=1.5, **kwargs):
+    last = None
+    for attempt in range(attempts):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:
+            last = exc
+            if attempt + 1 < attempts:
+                wait = base_delay * (2 ** attempt)
+                print(f"[RETRY] {getattr(fn, '__name__', fn)} attempt={attempt+1}/{attempts} error={str(exc)[:140]} wait={wait:.1f}s", flush=True)
+                time.sleep(wait)
+    raise last
+
+_BS_LOGGED_IN = False
+def baostock_login():
+    global _BS_LOGGED_IN
+    if not _BS_LOGGED_IN:
+        result = retry_call(bs.login, attempts=3)
+        if result.error_code != "0":
+            raise RuntimeError("BaoStock login failed: " + result.error_msg)
+        _BS_LOGGED_IN = True
+
+def baostock_logout():
+    global _BS_LOGGED_IN
+    if _BS_LOGGED_IN:
+        try: bs.logout()
+        finally: _BS_LOGGED_IN = False
+
+def baostock_stock_basics(end_date):
+    baostock_login()
+    day = pd.to_datetime(end_date)
+    last_error = None
+    for offset in range(0, 16):
+        candidate = (day - pd.Timedelta(days=offset)).strftime("%Y-%m-%d")
+        try:
+            rs = retry_call(bs.query_all_stock, candidate, attempts=2, base_delay=1)
+            if rs.error_code != "0":
+                last_error = rs.error_msg; continue
+            rows=[]
+            while (rs.error_code == "0") and rs.next():
+                rows.append(rs.get_row_data())
+            if rows:
+                frame=pd.DataFrame(rows,columns=rs.fields)
+                frame=frame[frame["code"].str.match(r"^(sh|sz)\\.(600|601|603|605|688|000|001|002|003|300|301)",na=False)]
+                frame["code"]=frame["code"].str.replace(r"^(sh|sz)\\.","",regex=True)
+                return frame.rename(columns={"code":"代码","code_name":"名称"})[["代码","名称"]]
+        except Exception as exc: last_error=exc
+    raise RuntimeError(f"BaoStock A-share list unavailable: {last_error}")
 
 def norm_code(value):
     m = re.search(r"(\d{6})", str(value))
     return m.group(1) if m else None
 
 def index_codes(symbol):
-    # AkShare's Eastmoney index constituent endpoint accepts index codes.
-    frame = ak.index_stock_cons(symbol=symbol)
-    code_col = next((c for c in frame.columns if str(c) in ("品种代码","成分券代码","股票代码","代码")), None)
-    if code_col is None:
-        raise RuntimeError(f"指数 {symbol} 成分接口字段变化: {list(frame.columns)}")
-    return {c for c in frame[code_col].map(norm_code).dropna()}
+    # Try the usual AkShare endpoint, then the CSI provider endpoint.
+    errors=[]
+    for provider in (lambda: retry_call(ak.index_stock_cons, symbol=symbol),
+                     lambda: retry_call(ak.index_stock_cons_csindex, symbol=symbol)):
+        try:
+            frame=provider()
+            code_col=next((c for c in frame.columns if str(c) in ("品种代码","成分券代码","股票代码","代码","成分券代码")),None)
+            if code_col is None:
+                code_col=next((c for c in frame.columns if "代码" in str(c)),None)
+            if code_col is None: raise RuntimeError(f"指数成分字段变化: {list(frame.columns)}")
+            codes={c for c in frame[code_col].map(norm_code).dropna()}
+            if len(codes)<20: raise RuntimeError(f"指数成分数量异常: {len(codes)}")
+            print(f"[INDEX] {symbol} constituents={len(codes)}",flush=True)
+            return codes
+        except Exception as exc: errors.append(str(exc)[:180])
+    raise RuntimeError(f"无法获取指数 {symbol} 成分，已尝试AkShare与中证接口: {' | '.join(errors)}")
 
 def white_chip_pass(code, years):
     """Require 3 annual observations, positive net profit, ROE >=10%, positive CFO."""
     try:
-        frame = ak.stock_financial_analysis_indicator(symbol=code, start_year=str(years[0]))
+        frame = retry_call(ak.stock_financial_analysis_indicator, symbol=code, start_year=str(years[0]), attempts=3, base_delay=1.0)
         if frame is None or frame.empty:
             return False, "no_financial_data"
         # AkShare field names vary by version; match known Chinese labels.
@@ -55,17 +117,42 @@ def white_chip_pass(code, years):
     except Exception as exc:
         return False, "financial_query_error:"+str(exc)[:160]
 
-def daily_frame(code, start, end):
-    x=ak.stock_zh_a_hist(symbol=code,period="daily",start_date=start,end_date=end,adjust="")
+def _normalize_daily(x):
     if x is None or x.empty: return None
     rename={"日期":"date","开盘":"open","收盘":"close","最高":"high","最低":"low","成交量":"volume","成交额":"amount","换手率":"turnover"}
     x=x.rename(columns=rename)
     needed=["date","open","high","low","close","volume"]
     if not set(needed).issubset(x.columns): return None
-    x["date"]=pd.to_datetime(x["date"])
-    for c in needed[1:]+["amount","turnover"]:
-        if c in x: x[c]=pd.to_numeric(x[c],errors="coerce")
-    return x.dropna(subset=["open","high","low","close"]).drop_duplicates("date").sort_values("date")
+    x["date"]=pd.to_datetime(x["date"],errors="coerce")
+    for col in needed[1:]+["amount","turnover"]:
+        if col in x: x[col]=pd.to_numeric(x[col],errors="coerce")
+    return x.dropna(subset=["date","open","high","low","close"]).drop_duplicates("date").sort_values("date")
+
+def daily_frame(code, start, end):
+    errors=[]
+    try:
+        x=retry_call(ak.stock_zh_a_hist,symbol=code,period="daily",start_date=start,end_date=end,adjust="",attempts=3,base_delay=1.0)
+        result=_normalize_daily(x)
+        if result is not None and not result.empty: return result
+    except Exception as exc: errors.append("AkShare:"+str(exc)[:120])
+    # BaoStock is an independent fallback for daily OHLCV; no fabricated bars.
+    try:
+        baostock_login()
+        prefix="sh." if code.startswith(("5","6","9")) else "sz."
+        rs=retry_call(bs.query_history_k_data_plus,prefix+code,
+            "date,open,high,low,close,volume,amount,turn",
+            start_date=pd.to_datetime(start).strftime("%Y-%m-%d"),
+            end_date=pd.to_datetime(end).strftime("%Y-%m-%d"),
+            frequency="d",adjustflag="3",attempts=3,base_delay=1.0)
+        if rs.error_code!="0": raise RuntimeError(rs.error_msg)
+        rows=[]
+        while rs.next(): rows.append(rs.get_row_data())
+        if rows:
+            x=pd.DataFrame(rows,columns=rs.fields).rename(columns={"turn":"turnover"})
+            return _normalize_daily(x)
+    except Exception as exc: errors.append("BaoStock:"+str(exc)[:120])
+    print(f"[DATA-ERROR] {code}: {' | '.join(errors)}",flush=True)
+    return None
 
 def features(g):
     c=g.close.astype(float); o=g.open.astype(float); h=g.high.astype(float); l=g.low.astype(float); v=g.volume.astype(float)
@@ -95,9 +182,14 @@ def main():
     for c in s50: pool.setdefault(c,set()).add("SSE50")
     for c in c300: pool.setdefault(c,set()).add("CSI300")
     # Query all remaining A-share codes once, then apply strict financial screen.
-    basics=ak.stock_info_a_code_name()
-    code_col=next(c for c in basics.columns if "代码" in str(c))
-    name_col=next(c for c in basics.columns if "名称" in str(c))
+    try:
+        basics=retry_call(ak.stock_info_a_code_name,attempts=3,base_delay=1.5)
+        code_col=next(c for c in basics.columns if "代码" in str(c))
+        name_col=next(c for c in basics.columns if "名称" in str(c))
+    except Exception as exc:
+        print(f"[FALLBACK] AkShare stock list unavailable: {exc}; switching to BaoStock",flush=True)
+        basics=baostock_stock_basics(a.end)
+        code_col,name_col="代码","名称"
     white=[]; screen_log=[]
     for _,row in basics.iterrows():
         code=norm_code(row[code_col]); name=str(row[name_col])
@@ -154,4 +246,7 @@ def main():
     (out/"universe_manifest.json").write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding="utf-8")
     long[long.symbol.isin(syms)].to_csv(out/"daily_long.csv",index=False,encoding="utf-8-sig")
     print(json.dumps(meta,ensure_ascii=False,indent=2),flush=True)
-if __name__=="__main__": main()
+    baostock_logout()
+if __name__=="__main__":
+    try: main()
+    finally: baostock_logout()
