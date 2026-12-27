@@ -110,7 +110,7 @@ def main():
     )
     metrics = report["iRDPG"]
     manifest = {
-        "version": "1.0.1-gru4-multistock",
+        "version": "1.0.2-gru4-multistock",
         "algorithm": report.get("algorithm", "iRDPG multi-asset portfolio research"),
         "architecture": "GRU",
         "num_layers": cfg.num_layers,
