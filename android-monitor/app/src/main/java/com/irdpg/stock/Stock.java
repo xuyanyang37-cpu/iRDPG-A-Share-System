@@ -2,7 +2,7 @@ package com.irdpg.stock;
 
 public class Stock {
     public final String code;
-    public final String name;
+    public String name;
     public double price, changePct, previousClose, volume, high, low;
     public String signal = "等待行情";
     public String detail = "尚未取得行情";
