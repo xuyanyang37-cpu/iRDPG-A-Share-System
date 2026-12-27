@@ -1,6 +1,8 @@
 name: Build and train deduplicated A-share universe iRDPG
 
 on:
+  push:
+    branches: [feature/multistock-universe-training]
   workflow_dispatch:
     inputs:
       start_date:
