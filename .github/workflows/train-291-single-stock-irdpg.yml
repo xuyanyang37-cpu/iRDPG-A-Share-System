@@ -1,6 +1,15 @@
 name: iRDPG 291 Single-Stock Reinforcement Learning
 
 on:
+  push:
+    branches: [feature/android-single-stock-model-v1]
+    paths:
+      - "examples/train_291_single_stock_irdpg.py"
+      - "src/irdpg/rl/**"
+      - "src/irdpg/env/**"
+      - "src/irdpg/experts/**"
+      - "tests/**"
+      - ".github/workflows/train-291-single-stock-irdpg.yml"
   workflow_dispatch:
     inputs:
       episodes:
@@ -76,8 +85,8 @@ jobs:
         run: |
           python examples/train_291_single_stock_irdpg.py \
             --data data/panel.npz \
-            --episodes "${{ inputs.episodes }}" \
-            --demo-episodes "${{ inputs.demo_episodes }}" \
+            --episodes "${{ inputs.episodes || '100' }}" \
+            --demo-episodes "${{ inputs.demo_episodes || '12' }}" \
             --pretrain-updates 30 \
             --updates-per-episode 2 \
             --batch-size 2 \
@@ -85,7 +94,7 @@ jobs:
             --episode-length 128 \
             --hidden-dim 256 \
             --num-layers 4 \
-            --device "${{ inputs.device }}" \
+            --device "${{ inputs.device || 'auto' }}" \
             --output-dir artifacts/irdpg-single-stock
 
       - name: Upload trained model and report
