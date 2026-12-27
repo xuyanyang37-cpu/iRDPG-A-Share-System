@@ -3,12 +3,12 @@
     android:layout_width="match_parent" android:layout_height="match_parent"
     android:orientation="vertical" android:padding="16dp" android:background="#101722">
     <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:text="iRDPG 股票监控 1.0.2" android:textColor="#FFFFFF" android:textSize="24sp"/>
+        android:text="iRDPG 股票监控 1.0.3" android:textColor="#FFFFFF" android:textSize="24sp"/>
     <TextView android:id="@+id/model_status" android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:text="本地模型加载中" android:textColor="#9FB0C3" android:paddingTop="6dp"/>
+        android:text="Run #2 单股GRU模型加载中" android:textColor="#9FB0C3" android:paddingTop="6dp"/>
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
-        <Button android:id="@+id/start_monitor" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="启动监控"/>
-        <Button android:id="@+id/refresh" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="立即刷新"/>
+        <Button android:id="@+id/start_monitor" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="启动AI监控"/>
+        <Button android:id="@+id/refresh" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="立即分析"/>
     </LinearLayout>
     <TextView android:id="@+id/db_status" android:layout_width="match_parent" android:layout_height="wrap_content"
         android:text="本地历史记录：0条" android:textColor="#9FB0C3"/>
@@ -16,5 +16,5 @@
         <LinearLayout android:id="@+id/stock_list" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
     </ScrollView>
     <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:text="已集成GRU4多股票Actor；需接入训练指定的100只股票日线特征后才输出前三持仓建议。当前单股行情不等于模型输入，不产生伪买卖信号。" android:textColor="#9FB0C3"/>
+        android:text="本地Run #2监督学习GRU：4层、256隐藏、30日×8特征。输出概率和预期收益仅供研究；该模型不是完整策略梯度iRDPG，未经实盘验证，不自动下单。" android:textColor="#9FB0C3"/>
 </LinearLayout>
