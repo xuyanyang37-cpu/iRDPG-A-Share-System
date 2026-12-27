@@ -218,16 +218,25 @@ class IRDPGAgent:
         R, D, M = tensor(rewards), tensor(dones), tensor(mask)
         W = tensor(np.asarray(weights)[sample_positions]).view(batch, 1, 1)
 
-        # Each replay transition carries a fixed 15-bar observation window,
-        # matching the reference's sequence input. Hidden state starts at zero
-        # for each sampled window during optimization.
+        # Preserve episode order for recurrent learning. The A-share environment
+        # emits one state vector per trading day, so the GRU must scan [B,T,D]
+        # rather than resetting its hidden state for every transition. Legacy
+        # window observations [B,T,W,F] remain supported as a compatibility path.
         flat_o = O.reshape(batch * steps, window, feature_dim)
         flat_n = N.reshape(batch * steps, window, feature_dim)
-        current_sequence, current_hidden = self.rnn(flat_o)
-        current_features = current_hidden[-1].reshape(batch, steps, self.cfg.hidden_dim)
+        if window == 1:
+            current_sequence, _ = self.rnn(O.squeeze(2))
+            current_features = current_sequence
+            with torch.no_grad():
+                next_sequence, _ = self.rnn_target(N.squeeze(2))
+                next_features = next_sequence
+        else:
+            _, current_hidden = self.rnn(flat_o)
+            current_features = current_hidden[-1].reshape(batch, steps, self.cfg.hidden_dim)
+            with torch.no_grad():
+                _, next_hidden = self.rnn_target(flat_n)
+                next_features = next_hidden[-1].reshape(batch, steps, self.cfg.hidden_dim)
         with torch.no_grad():
-            _, next_hidden = self.rnn_target(flat_n)
-            next_features = next_hidden[-1].reshape(batch, steps, self.cfg.hidden_dim)
             next_actions = self.actor_target(next_features)
             next_q = self.critic_target(next_features, next_actions)
             target_q = R + self.cfg.gamma * (1.0 - D) * next_q
@@ -248,10 +257,14 @@ class IRDPGAgent:
         actor_loss_value = 0.0
         bc_value = 0.0
         if self.update_steps % self.cfg.actor_update_freq == 0:
-            # Recompute the shared encoder graph: in the reference implementation
-            # the actor objective also updates the recurrent representation.
-            _, actor_hidden = self.rnn(flat_o)
-            actor_features = actor_hidden[-1].reshape(batch, steps, self.cfg.hidden_dim)
+            # Recompute the full episode sequence so actor gradients train
+            # temporal dependencies in the GRU, not isolated one-step states.
+            if window == 1:
+                actor_sequence, _ = self.rnn(O.squeeze(2))
+                actor_features = actor_sequence
+            else:
+                _, actor_hidden = self.rnn(flat_o)
+                actor_features = actor_hidden[-1].reshape(batch, steps, self.cfg.hidden_dim)
             policy_actions = self.actor(actor_features)
             q_policy = self.critic(actor_features, policy_actions)
             q_behavior = self.critic(actor_features, A)
