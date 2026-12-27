@@ -56,7 +56,12 @@ jobs:
       - name: Verify and export the latest 4-layer GRU portfolio Actor
         run: |
           set -euo pipefail
-          MODEL_DIR="training-output/multistock/fold3_seed42"
+          # upload-artifact preserves the repository-relative path; locate the exact
+          # fold/seed directory rather than assuming the extraction root.
+          CHECKPOINT="$(find training-output -type f -path '*/fold3_seed42/irdpg_multistock_checkpoint.pt' -print -quit)"
+          test -n "$CHECKPOINT"
+          MODEL_DIR="$(dirname "$CHECKPOINT")"
+          echo "Selected checkpoint directory: $MODEL_DIR"
           test -s "$MODEL_DIR/irdpg_multistock_checkpoint.pt"
           test -s "$MODEL_DIR/feature_normalization.npz"
           test -s "$MODEL_DIR/oos_report.json"
