@@ -108,7 +108,7 @@ jobs:
               with (root/name).open("rb") as f:
                   for chunk in iter(lambda:f.read(1<<20),b""): h.update(chunk)
               hashes[name]=h.hexdigest()
-          (root/"SHA256SUMS").write_text("".join(f"{hashes[n]}  {n}\\n" for n in names),encoding="utf-8")
+          (root/"SHA256SUMS").write_text("".join(f"{hashes[n]}  {n}\n" for n in names),encoding="utf-8")
           m=json.loads((root/"universe_manifest.json").read_text(encoding="utf-8"))
           notes=f"""## iRDPG A-share data-v1 (rebuilt with QFQ and limit-lock arrays)
 
