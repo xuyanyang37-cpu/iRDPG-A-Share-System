@@ -43,8 +43,13 @@ jobs:
       - name: Install training dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install numpy pandas pyyaml
+          pip install numpy pandas pyyaml pytest
           pip install torch
+
+      - name: Run code and unit tests
+        run: |
+          python -m compileall -q src examples tests
+          pytest -q
 
       - name: Download and verify 291-stock data-v1
         run: |
