@@ -148,9 +148,15 @@ class IRDPGAgent:
         else:
             raise ValueError("观测必须为 [特征] 或 [序列,特征]")
         tensor = torch.as_tensor(x, dtype=torch.float32, device=self.device)
+        was_training = self.rnn.training or self.actor.training
+        self.rnn.eval()
+        self.actor.eval()
         _, self.rnn_hidden = self.rnn(tensor, self.rnn_hidden)
         self.rnn_hidden = self.rnn_hidden.detach()
         action = self.actor(self.rnn_hidden[-1])[0].cpu().numpy()
+        if was_training:
+            self.rnn.train()
+            self.actor.train()
         if explore:
             self.ou_state += (
                 self.cfg.ou_theta * (-self.ou_state)
@@ -228,8 +234,11 @@ class IRDPGAgent:
             current_sequence, _ = self.rnn(O.squeeze(2))
             current_features = current_sequence
             with torch.no_grad():
-                next_sequence, _ = self.rnn_target(N.squeeze(2))
-                next_features = next_sequence
+                # Include the first current observation so each target hidden
+                # state contains the complete preceding episode history.
+                target_input = torch.cat((O[:, :1, :], N.squeeze(2)), dim=1)
+                target_sequence, _ = self.rnn_target(target_input)
+                next_features = target_sequence[:, 1:, :]
         else:
             _, current_hidden = self.rnn(flat_o)
             current_features = current_hidden[-1].reshape(batch, steps, self.cfg.hidden_dim)
