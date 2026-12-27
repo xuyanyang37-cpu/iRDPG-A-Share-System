@@ -2,6 +2,8 @@ package com.irdpg.stock;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -13,8 +15,10 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
+import java.util.Locale;
 
 public class MainActivity extends Activity {
+    private static final int MAX_AI_STOCKS_PER_REFRESH=10;
     private LinearLayout list;
     private TextView modelStatus, dbStatus;
     private EditText stockQuery;
@@ -22,6 +26,8 @@ public class MainActivity extends Activity {
     private final StockSearchClient searchClient = new StockSearchClient();
     private final LocalModel model = new LocalModel();
     private StockDbHelper db;
+    private int refreshCursor=0;
+    private boolean refreshing=false;
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
@@ -42,51 +48,115 @@ public class MainActivity extends Activity {
         findViewById(R.id.start_monitor).setOnClickListener(new View.OnClickListener(){@Override public void onClick(View v){
             Intent i=new Intent(MainActivity.this,MonitorService.class);
             if(Build.VERSION.SDK_INT>=26) startForegroundService(i); else startService(i);
-            Toast.makeText(MainActivity.this,"后台监控已启动，将监控已保存的自选股",Toast.LENGTH_SHORT).show();
+            Toast.makeText(MainActivity.this,"后台行情监控已启动",Toast.LENGTH_SHORT).show();
         }});
         findViewById(R.id.refresh).setOnClickListener(new View.OnClickListener(){@Override public void onClick(View v){refresh();}});
         refresh();
     }
+
     private void searchAndSave() {
         final String keyword=stockQuery.getText().toString().trim();
         if(keyword.length()==0){Toast.makeText(this,"请输入股票代码或名称",Toast.LENGTH_SHORT).show();return;}
-        final Button button=findViewById(R.id.add_stock); button.setEnabled(false); button.setText("搜索中…");
+        final Button button=findViewById(R.id.add_stock);
+        button.setEnabled(false); button.setText("搜索中…");
         new Thread(new Runnable(){@Override public void run(){
             try {
                 final ArrayList<Stock> found=searchClient.search(keyword);
-                final Stock selected=found.get(0);
-                db.addWatchStock(selected);
                 runOnUiThread(new Runnable(){@Override public void run(){
-                    stockQuery.setText(""); Toast.makeText(MainActivity.this,"已保存："+selected.name+"（"+selected.code+"）",Toast.LENGTH_LONG).show();
-                    button.setEnabled(true);button.setText("查询并保存");refresh();
+                    button.setEnabled(true); button.setText("查询并保存");
+                    if(found.size()==1) {
+                        saveSelectedStock(found.get(0));
+                    } else {
+                        final CharSequence[] choices=new CharSequence[found.size()];
+                        for(int i=0;i<found.size();i++)
+                            choices[i]=found.get(i).name+"（"+found.get(i).code+"）";
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("请选择要加入自选股的股票")
+                                .setItems(choices,new DialogInterface.OnClickListener(){@Override public void onClick(DialogInterface dialog,int which){
+                                    if(which>=0 && which<found.size()) saveSelectedStock(found.get(which));
+                                }})
+                                .setNegativeButton("取消",null).show();
+                    }
                 }});
             } catch(final Exception e){runOnUiThread(new Runnable(){@Override public void run(){
-                button.setEnabled(true);button.setText("查询并保存");Toast.makeText(MainActivity.this,"查询失败："+e.getMessage(),Toast.LENGTH_LONG).show();
+                button.setEnabled(true);button.setText("查询并保存");
+                Toast.makeText(MainActivity.this,"查询失败："+e.getMessage(),Toast.LENGTH_LONG).show();
             }});}
         }}).start();
     }
+
+    private void saveSelectedStock(Stock selected) {
+        db.addWatchStock(selected);
+        stockQuery.setText("");
+        Toast.makeText(this,"已保存："+selected.name+"（"+selected.code+"）",Toast.LENGTH_LONG).show();
+        refresh();
+    }
+
+    /**
+     * 自选股可保存全市场代码，但手机端不对数千只股票同时发起请求。
+     * 每次最多轮询10只，按游标轮转，避免一次创建数千线程或触发数据源限流。
+     */
     private void refresh() {
+        if(refreshing) {
+            Toast.makeText(this,"上一批AI分析尚未完成，请稍后",Toast.LENGTH_SHORT).show();
+            return;
+        }
         list.removeAllViews();
         final ArrayList<Stock> stocks=db.getWatchStocks();
-        dbStatus.setText("自选股："+stocks.size()+"只  |  本地历史记录："+db.count()+"条");
+        final ArrayList<TextView> rows=new ArrayList<TextView>();
+        dbStatus.setText("自选股："+stocks.size()+"只 | 本地历史记录："+db.count()+"条");
+        if(stocks.isEmpty()) return;
+
         for(final Stock s:stocks) {
             final LinearLayout card=new LinearLayout(this); card.setOrientation(LinearLayout.VERTICAL);
             card.setPadding(16,12,16,12); card.setBackgroundColor(0xFF1B2735);
-            final TextView row=new TextView(this); row.setText(s.name+"  "+s.code+"\n正在联网获取行情…");
-            row.setTextSize(16); row.setTextColor(0xFFFFFFFF); card.addView(row,new LinearLayout.LayoutParams(-1,-2));
+            final TextView row=new TextView(this);
+            row.setText(s.name+"  "+s.code+"\n等待本轮轮询…");
+            row.setTextSize(16); row.setTextColor(0xFFFFFFFF);
+            card.addView(row,new LinearLayout.LayoutParams(-1,-2));
+            rows.add(row);
             Button remove=new Button(this); remove.setText("从自选股移除");
-            remove.setOnClickListener(new View.OnClickListener(){@Override public void onClick(View v){db.removeWatchStock(s.code);refresh();}});
+            remove.setOnClickListener(new View.OnClickListener(){@Override public void onClick(View v){
+                db.removeWatchStock(s.code); refresh();
+            }});
             card.addView(remove,new LinearLayout.LayoutParams(-2,-2));
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,8,0,0);list.addView(card,lp);
-            new Thread(new Runnable(){@Override public void run(){
-                try {
-                    market.fetch(s); db.save(s);
-                    final String prediction=model.predict(s);
-                    final String text=s.name+"  "+s.code+"\n"+String.format(java.util.Locale.CHINA,"%.2f  (%+.2f%%)",s.price,s.changePct)+"\n"+prediction;
-                    runOnUiThread(new Runnable(){@Override public void run(){row.setText(text);dbStatus.setText("自选股："+db.getWatchStocks().size()+"只  |  本地历史记录："+db.count()+"条");}});
-                } catch(final Exception e){runOnUiThread(new Runnable(){@Override public void run(){row.setText(s.name+"  "+s.code+"\n联网失败："+e.getMessage());}});}
-            }}).start();
         }
+
+        final int total=stocks.size();
+        final int batch=Math.min(MAX_AI_STOCKS_PER_REFRESH,total);
+        final int start=refreshCursor%total;
+        refreshCursor=(start+batch)%total;
+        refreshing=true;
+        dbStatus.setText("自选股："+total+"只 | 本轮AI分析："+batch+"只（轮询中）");
+        new Thread(new Runnable(){@Override public void run(){
+            for(int i=0;i<batch;i++) {
+                final int index=(start+i)%total;
+                final Stock s=stocks.get(index);
+                final TextView row=rows.get(index);
+                try {
+                    market.fetch(s);
+                    db.save(s);
+                    final String prediction=model.predict(s);
+                    final String text=s.name+"  "+s.code+"\n"+
+                            String.format(Locale.CHINA,"%.2f  (%+.2f%%)",s.price,s.changePct)+"\n"+prediction;
+                    runOnUiThread(new Runnable(){@Override public void run(){row.setText(text);}});
+                } catch(final Exception e) {
+                    runOnUiThread(new Runnable(){@Override public void run(){
+                        row.setText(s.name+"  "+s.code+"\n联网失败："+e.getMessage());
+                    }});
+                }
+            }
+            runOnUiThread(new Runnable(){@Override public void run(){
+                refreshing=false;
+                dbStatus.setText("自选股："+db.getWatchStocks().size()+"只 | 本轮已分析："+batch+"只；再次刷新继续轮询");
+            }});
+        }}).start();
     }
-    @Override protected void onDestroy(){if(db!=null)db.close();model.close();super.onDestroy();}
+
+    @Override protected void onDestroy(){
+        if(db!=null)db.close();
+        model.close();
+        super.onDestroy();
+    }
 }
