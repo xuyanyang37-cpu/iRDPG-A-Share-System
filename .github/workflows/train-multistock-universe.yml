@@ -22,6 +22,11 @@ on:
         required: true
         default: "6"
         type: string
+      max_assets:
+        description: "Maximum liquid candidate stocks for the portfolio Actor (ranked on training data only)"
+        required: true
+        default: "100"
+        type: string
 
 permissions:
   actions: read
@@ -73,6 +78,7 @@ jobs:
           python examples/train_ashare_irdpg.py \
             --data data/multistock/panel.npz \
             --train-ratio 0.8 \
+            --max-assets "${{ inputs.max_assets }}" \
             --episodes "${{ inputs.episodes }}" \
             --demo-episodes 8 \
             --pretrain-updates 40 \
@@ -89,6 +95,8 @@ jobs:
           p=Path("training-output/multistock/oos_report.json")
           r=json.loads(p.read_text(encoding="utf-8"))
           assert r["symbol_count"]==r["unique_symbol_count"]
+          assert r["symbol_count"]<=r["dataset_symbol_count"]
+          assert r["candidate_selection"]["method"].startswith("highest mean daily")
           assert r["oos_dates"]>=20
           assert r["train_end"] < r["test_start"]
           assert "total_return" in r["iRDPG"]
