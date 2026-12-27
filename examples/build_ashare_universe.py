@@ -240,7 +240,9 @@ def main():
     meta={"symbols":syms,"symbol_count":N,"unique_symbol_count":len(set(syms)),
       "duplicates_removed":int(len(s50)+len(c300)+len(white)-len(set(s50)|set(c300)|set(white))),
       "source_counts":{"SSE50":len(s50),"CSI300":len(c300),"WHITE_CHIP_passed":len(white)},
-      "date_start":str(dates.min().date()),"date_end":str(dates.max().date()),
+      "requested_date_start":pd.to_datetime(a.start).strftime("%Y-%m-%d"),"requested_date_end":pd.to_datetime(a.end).strftime("%Y-%m-%d"),
+      "actual_panel_date_start":str(dates.min().date()),"actual_panel_date_end":str(dates.max().date()),
+      "data_frequency":"daily OHLCV","calendar_date_count":int(len(dates)),
       "white_chip_rule":"3 completed annual records; each year net profit>0, ROE>=10%, operating cash flow (or positive per-share operating cash flow proxy)>0; unavailable fields fail closed",
       "screen_log":screen_log,"loaded_symbols":syms}
     (out/"universe_manifest.json").write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding="utf-8")
