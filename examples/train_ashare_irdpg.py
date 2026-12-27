@@ -4,6 +4,7 @@ import json
 import random
 from pathlib import Path
 import sys
+import time
 
 # 以仓库根目录作为导入根，保证直接运行 examples 脚本时可导入 src。
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +21,21 @@ from src.irdpg.rl.irdpg_agent import IRDPGAgent, IRDPGConfig
 from src.irdpg.rl.irdpg_trainer import train_irdpg, indexed_weight_policy
 from src.irdpg.evaluation.walk_forward import performance_metrics
 
+
+def _git_commit():
+    import os, subprocess
+    if os.environ.get("GITHUB_SHA"): return os.environ["GITHUB_SHA"]
+    try:
+        return subprocess.check_output(["git","rev-parse","HEAD"],cwd=str(PROJECT_ROOT),text=True).strip()
+    except Exception:
+        return "unknown"
+
+def _sha256(path):
+    import hashlib
+    h=hashlib.sha256()
+    with open(path,"rb") as f:
+        for chunk in iter(lambda: f.read(1<<20), b""): h.update(chunk)
+    return h.hexdigest()
 
 def make_env(data, start, end, **kwargs):
     sl = slice(start, end)
@@ -104,6 +120,8 @@ def main():
     p.add_argument("--hidden-dim", type=int, default=512)
     p.add_argument("--num-layers", type=int, default=6)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--price-mode", choices=["qfq","raw"], default="qfq",
+                   help="qfq: 用 adj_factor 把价格还原为前复权序列（推荐）；raw: 原始不复权价")
     p.add_argument("--output", default="training-output/multistock/oos_report.json")
     a = p.parse_args()
 
@@ -153,6 +171,19 @@ def main():
     if N < 10:
         raise ValueError(f"流动性筛选后只有 {N} 只股票，至少需要10只")
 
+    # Corporate actions: unadjusted prices produce fake -50% moves on split/dividend
+    # ex-dates. Apply the stored adjustment factor so fills and marking share one basis.
+    if a.price_mode=="qfq":
+        if "adj_factor" not in data:
+            raise ValueError("数据集缺少 adj_factor，无法做前复权；请用 build_ashare_universe.py --adjust qfq 重新采集，或显式传 --price-mode raw 并接受除权失真")
+        factor=np.asarray(data["adj_factor"],dtype=np.float64)
+        factor=np.where(np.isfinite(factor)&(factor>0),factor,1.0)
+        for key in ("open","high","low","close"):
+            data[key]=np.asarray(data[key],dtype=np.float64)*factor
+        price_basis="qfq-adjusted via adj_factor"
+    else:
+        price_basis="raw unadjusted (corporate actions NOT handled)"
+
     # Fit normalization on training dates only; no future-statistic leakage.
     train_x = np.asarray(data["features"][:train_end], dtype=np.float32)
     mean = train_x.reshape(-1, F).mean(axis=0)
@@ -174,6 +205,8 @@ def main():
                       hidden_dim=a.hidden_dim, num_layers=a.num_layers,
                       device="cuda" if torch.cuda.is_available() else "cpu")
     agent = IRDPGAgent(cfg)
+    agent.train()
+    train_started=time.time()
     logs = train_irdpg(
         agent, train_env, episodes=a.episodes, expert_policy=expert_policy,
         behavior_cloning_policy=expert_policy, demo_episodes=a.demo_episodes,
@@ -181,6 +214,9 @@ def main():
         sequence_length=0, updates_per_episode=a.updates_per_episode,
         log_every=max(1, a.episodes // 5))
 
+    train_seconds=time.time()-train_started
+    # Dropout must be off at inference, otherwise the 6-layer OOS run is stochastic.
+    agent.eval()
     # Chronological holdout: test actions and fills occur only after train_end.
     test_env = make_env(data, train_end - 1, T, episode_start=0,
                         episode_end=T - train_end,
@@ -218,8 +254,19 @@ def main():
         "oos_stock_weight_max": float(actions[:, :-1].max()),
         "training_log_tail": logs[-10:],
         "normalization_fit": "training dates only",
+        "price_basis": price_basis,
+        "provenance": {"git_commit": _git_commit(), "data_sha256": _sha256(a.data),
+                       "torch_version": torch.__version__, "python": sys.version.split()[0],
+                       "train_seconds": round(train_seconds, 1),
+                       "seed": a.seed, "device": cfg.device,
+                       "panel_symbols_before_selection": int(dataset_N)},
+        "cost_model": {"commission_rate": 0.0003, "min_commission": 5.0,
+                       "stamp_tax_rate": 0.0005, "transfer_fee_rate": 0.00001,
+                       "slippage_rate": 0.001, "lot_size": 100},
+        "benchmark_definition": "equal weight over selected symbols, rebalanced daily inside the same cost-bearing simulator",
         "expert_labels": "causal Dual-Thrust only; no hindsight labels",
         "limitations": [
+            "UNIVERSE IS NOT POINT-IN-TIME: index constituents are today's list applied back to the start date, which injects survivorship/look-ahead bias and inflates any OOS result.",
             "This is a universe-size-specific N+1 portfolio actor, not the existing 2-action Android per-stock ONNX model.",
             "A single chronological holdout is preliminary; multi-seed walk-forward and unseen-symbol tests remain required.",
             "OHLCV daily data does not contain Level-2 order book or institutional fund-flow data."
