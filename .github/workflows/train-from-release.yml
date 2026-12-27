@@ -1,0 +1,189 @@
+name: Train multi-stock iRDPG from a published dataset release
+
+# 仅手动触发：不从任何 push 自动运行，避免产生未经确认的训练结果。
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Dataset release tag (assets: panel.npz, universe_manifest.json)"
+        required: true
+        default: "data-v1"
+      code_ref:
+        description: "Git ref proving --price-mode qfq and eval-mode fixes (must contain them)"
+        required: true
+        default: "feat/data-integrity"
+      episodes:
+        description: "Training episodes"
+        required: true
+        default: "30"
+      hidden_dim:
+        description: "GRU hidden dimension"
+        required: true
+        default: "512"
+      num_layers:
+        description: "GRU layers (fixed to 2 per latest instruction)"
+        required: true
+        default: "2"
+      max_assets:
+        description: "Max liquid candidate stocks for the portfolio actor (ranked on training dates only)"
+        required: true
+        default: "100"
+      train_ratio:
+        description: "Chronological train ratio; remainder is the untouched holdout"
+        required: true
+        default: "0.8"
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  # Pinned fingerprints of the published data-v1 assets. A mismatch fails the job.
+  EXPECTED_PANEL_SHA256: "22115b5176adf78f866ba88db47a2238b9b7ffa725ffa137e8891d3bfabe3e7b"
+  EXPECTED_MANIFEST_SHA256: "043241646f0709f0ffcf10587d8f77ca51be7e65bd4a9b2ef2a13924bd71c649"
+
+jobs:
+  train-and-oos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Show resolved inputs
+        run: |
+          printf 'release_tag=%s\ncode_ref=%s\nepisodes=%s\nhidden_dim=%s\nnum_layers=%s\nmax_assets=%s\ntrain_ratio=%s\n' \
+            "${{ inputs.release_tag }}" "${{ inputs.code_ref }}" "${{ inputs.episodes }}" \
+            "${{ inputs.hidden_dim }}" "${{ inputs.num_layers }}" "${{ inputs.max_assets }}" \
+            "${{ inputs.train_ratio }}"
+
+      - name: Checkout training code at the requested ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.code_ref }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy pandas pyyaml pytest
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Verify the checkout really has the data-integrity fixes
+        run: |
+          python examples/train_ashare_irdpg.py --help | grep -q -- "--price-mode" \
+            || { echo "::error::checkout ref '${{ inputs.code_ref }}' does not provide --price-mode; refusing to train on unadjusted prices"; exit 1; }
+          python - <<'PY'
+          import pathlib
+          src = pathlib.Path("examples/train_ashare_irdpg.py").read_text(encoding="utf-8")
+          for token in ("agent.eval()", "agent.train()"):
+              assert token in src, f"training entry point missing {token}; OOS would be stochastic"
+          print("price-mode + eval-mode checks passed")
+          PY
+
+      - name: Download dataset assets from the release
+        run: |
+          mkdir -p data/release
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${{ inputs.release_tag }}"
+          curl -fsSL -o data/release/panel.npz "$BASE/panel.npz"
+          curl -fsSL -o data/release/universe_manifest.json "$BASE/universe_manifest.json"
+          ls -l data/release
+
+      - name: Verify SHA-256 against published fingerprints
+        run: |
+          python - <<'PY'
+          import hashlib, os, pathlib, sys
+          expected = {
+              "panel.npz": os.environ["EXPECTED_PANEL_SHA256"],
+              "universe_manifest.json": os.environ["EXPECTED_MANIFEST_SHA256"],
+          }
+          for name, want in expected.items():
+              path = pathlib.Path("data/release") / name
+              h = hashlib.sha256()
+              with open(path, "rb") as fh:
+                  for chunk in iter(lambda: fh.read(1 << 20), b""):
+                      h.update(chunk)
+              got = h.hexdigest()
+              print(f"{name} {got} {'OK' if got == want else 'MISMATCH'}")
+              if got != want:
+                  sys.exit(f"::error::{name} sha256 mismatch: expected {want}, got {got}")
+          PY
+
+      - name: Validate dataset before training
+        run: |
+          python - <<'PY'
+          import json, numpy as np
+          from pathlib import Path
+          root = Path("data/release")
+          m = json.loads((root / "universe_manifest.json").read_text(encoding="utf-8"))
+          d = np.load(root / "panel.npz", allow_pickle=True)
+          symbols = list(map(str, d["symbols"])); dates = list(map(str, d["dates"]))
+          assert len(symbols) >= 10 and len(symbols) == len(set(symbols))
+          assert dates == sorted(dates) and len(dates) == len(set(dates))
+          assert d["features"].shape[:2] == (len(dates), len(symbols))
+          assert np.isfinite(d["features"]).all()
+          assert m["symbol_count"] == len(symbols) == m["unique_symbol_count"]
+          for key in ("adj_factor", "limit_up_locked", "limit_down_locked", "suspended"):
+              assert key in d.files, f"panel missing {key}"
+          assert len(dates) >= 100
+          print(f"Validated {len(symbols)} unique stocks x {len(dates)} dates; {dates[0]} to {dates[-1]}")
+          PY
+
+      - name: Train iRDPG and evaluate untouched chronological holdout
+        run: |
+          python examples/train_ashare_irdpg.py \
+            --data data/release/panel.npz \
+            --price-mode qfq \
+            --train-ratio "${{ inputs.train_ratio }}" \
+            --max-assets "${{ inputs.max_assets }}" \
+            --episodes "${{ inputs.episodes }}" \
+            --demo-episodes 8 \
+            --pretrain-updates 40 \
+            --updates-per-episode 3 \
+            --batch-size 4 \
+            --hidden-dim "${{ inputs.hidden_dim }}" \
+            --num-layers "${{ inputs.num_layers }}" \
+            --output training-output/multistock/oos_report.json
+
+      - name: Independently validate OOS report and record effective config
+        run: |
+          python - <<'PY'
+          import json, pathlib
+          p = pathlib.Path("training-output/multistock/oos_report.json")
+          r = json.loads(p.read_text(encoding="utf-8"))
+          assert r["symbol_count"] == r["unique_symbol_count"]
+          assert r["symbol_count"] <= r["dataset_symbol_count"]
+          assert r["candidate_selection"]["method"].startswith("highest mean daily")
+          assert r["oos_dates"] >= 20
+          assert r["train_end"] < r["test_start"]
+          assert r["normalization_fit"] == "training dates only"
+          assert r["price_basis"].startswith("qfq-adjusted")
+          summary = {
+              "release_tag": "${{ inputs.release_tag }}",
+              "code_ref": "${{ inputs.code_ref }}",
+              "data_sha256": r["provenance"]["data_sha256"],
+              "symbols_trained": r["symbol_count"],
+              "dataset_symbols": r["dataset_symbol_count"],
+              "train_start": r["train_start"], "train_end": r["train_end"],
+              "test_start": r["test_start"], "test_end": r["test_end"],
+              "episodes": r["episodes"], "hidden_dim": r["hidden_dim"],
+              "num_layers": r["num_layers"], "price_basis": r["price_basis"],
+              "train_seconds": r["provenance"]["train_seconds"],
+              "iRDPG": r["iRDPG"],
+              "equal_weight_rebalanced": r["equal_weight_rebalanced"],
+              "limitations": r["limitations"],
+          }
+          pathlib.Path("training-output/multistock/effective_config.json").write_text(
+              json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+          print(json.dumps(summary, ensure_ascii=False, indent=2))
+          PY
+
+      - name: Upload model, OOS report and effective config
+        uses: actions/upload-artifact@v4
+        with:
+          name: irdpg-multistock-model-and-oos-from-release
+          path: |
+            training-output/multistock/oos_report.json
+            training-output/multistock/effective_config.json
+            training-output/multistock/irdpg_multistock_checkpoint.pt
