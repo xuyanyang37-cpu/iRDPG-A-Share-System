@@ -87,7 +87,7 @@ def features(g):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--start",default="20200101"); p.add_argument("--end",default=pd.Timestamp.today().strftime("%Y%m%d"))
-    p.add_argument("--data-dir",default="data/multistock"); p.add_argument("--max-stocks",type=int,default=100)
+    p.add_argument("--data-dir",default="data/multistock"); p.add_argument("--max-stocks",type=int,default=500)
     p.add_argument("--delay",type=float,default=0.25); p.add_argument("--whitechip-only",action="store_true")
     a=p.parse_args(); out=Path(a.data_dir); out.mkdir(parents=True,exist_ok=True)
     s50=index_codes("000016"); c300=index_codes("000300")
