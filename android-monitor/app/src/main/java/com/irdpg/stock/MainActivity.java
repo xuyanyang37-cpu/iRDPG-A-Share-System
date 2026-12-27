@@ -18,7 +18,7 @@ import java.util.ArrayList;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
-    private static final int MAX_AI_STOCKS_PER_REFRESH=10;
+    private static final int MAX_AI_STOCKS_PER_REFRESH=10;\n    private static final int WATCH_PAGE_SIZE=50;
     private LinearLayout list;
     private TextView modelStatus, dbStatus;
     private EditText stockQuery;
@@ -26,7 +26,7 @@ public class MainActivity extends Activity {
     private final StockSearchClient searchClient = new StockSearchClient();
     private final LocalModel model = new LocalModel();
     private StockDbHelper db;
-    private int refreshCursor=0;
+    private int refreshCursor=0;\n    private int watchPage=0;
     private boolean refreshing=false;
 
     @Override public void onCreate(Bundle b) {
@@ -51,6 +51,12 @@ public class MainActivity extends Activity {
             Toast.makeText(MainActivity.this,"后台行情监控已启动",Toast.LENGTH_SHORT).show();
         }});
         findViewById(R.id.refresh).setOnClickListener(new View.OnClickListener(){@Override public void onClick(View v){refresh();}});
+        findViewById(R.id.previous_page).setOnClickListener(new View.OnClickListener(){@Override public void onClick(View v){
+            if(watchPage>0){watchPage--;refresh();}
+        }});
+        findViewById(R.id.next_page).setOnClickListener(new View.OnClickListener(){@Override public void onClick(View v){
+            if((watchPage+1)*WATCH_PAGE_SIZE<db.watchCount()){watchPage++;refresh();}
+        }});
         refresh();
     }
 
@@ -87,6 +93,7 @@ public class MainActivity extends Activity {
 
     private void saveSelectedStock(Stock selected) {
         db.addWatchStock(selected);
+        watchPage=0;
         stockQuery.setText("");
         Toast.makeText(this,"已保存："+selected.name+"（"+selected.code+"）",Toast.LENGTH_LONG).show();
         refresh();
@@ -102,9 +109,16 @@ public class MainActivity extends Activity {
             return;
         }
         list.removeAllViews();
-        final ArrayList<Stock> stocks=db.getWatchStocks();
+        long totalWatch=db.watchCount();
+        int pages=(int)((totalWatch+WATCH_PAGE_SIZE-1)/WATCH_PAGE_SIZE);
+        if(pages>0 && watchPage>=pages) watchPage=pages-1;
+        final ArrayList<Stock> stocks=db.getWatchStocks(WATCH_PAGE_SIZE,watchPage*WATCH_PAGE_SIZE);
         final ArrayList<TextView> rows=new ArrayList<TextView>();
-        dbStatus.setText("自选股："+stocks.size()+"只 | 本地历史记录："+db.count()+"条");
+        dbStatus.setText("自选股："+totalWatch+"只 | 第"+(pages==0?0:watchPage+1)+"/"+pages+"页 | 历史："+db.count()+"条");
+        Button previous=findViewById(R.id.previous_page);
+        Button next=findViewById(R.id.next_page);
+        previous.setEnabled(watchPage>0);
+        next.setEnabled((watchPage+1)*WATCH_PAGE_SIZE<totalWatch);
         if(stocks.isEmpty()) return;
 
         for(final Stock s:stocks) {
@@ -149,7 +163,7 @@ public class MainActivity extends Activity {
             }
             runOnUiThread(new Runnable(){@Override public void run(){
                 refreshing=false;
-                dbStatus.setText("自选股："+db.getWatchStocks().size()+"只 | 本轮已分析："+batch+"只；再次刷新继续轮询");
+                dbStatus.setText("自选股："+db.watchCount()+"只 | 本页已分析："+batch+"只；再次刷新继续轮询");
             }});
         }}).start();
     }
