@@ -9,6 +9,10 @@ package com.irdpg.stock;
  * deliberately does not derive OHLCV features from an unrelated minute-bar pipeline.
  */
 public final class PortfolioObservationBuilder {
+    public static final String[] FEATURE_COLUMNS = new String[]{
+            "ret1", "ret5", "intraday", "range", "ma5_gap", "ma20_gap", "relative_volume", "turnover_pct"
+    };
+
     private PortfolioObservationBuilder() { }
 
     public static float[] build(float[][] rawFeatures,
@@ -54,6 +58,7 @@ public final class PortfolioObservationBuilder {
                 if (!Float.isFinite(rawFeatures[i][j]))
                     throw new IllegalArgumentException("行情特征包含 NaN 或无穷值");
                 double normalized = (rawFeatures[i][j] - mean[j]) / scale[j];
+                normalized = Math.max(-10.0, Math.min(10.0, normalized));
                 if (!Double.isFinite(normalized))
                     throw new IllegalArgumentException("归一化后特征无效");
                 observation[offset++] = (float) normalized;
