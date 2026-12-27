@@ -8,7 +8,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** 本地 ONNX Runtime 推理器：所有股票共享同一套 GRU Actor，隐藏状态按股票代码隔离。 */
@@ -17,7 +17,12 @@ public class IRDPGOnnxModel implements AutoCloseable {
     private OrtSession session;
     private double[] mean,scale;
     private int obsDim=47,sequenceLength=15,hiddenDim=512,numLayers=6;
-    private final Map<String,float[][][]> hiddenBySymbol=new HashMap<String,float[][][]>();
+    // 5000只股票若全部长期保留6x512 GRU状态会占用约60MB；LRU最多缓存128只。
+    private final Map<String,float[][][]> hiddenBySymbol=new LinkedHashMap<String,float[][][]>(16,0.75f,true) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String,float[][][]> eldest) {
+            return size()>128;
+        }
+    };
     private String version="unknown";
     private String trainedSymbol="unknown";
 
