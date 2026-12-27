@@ -96,6 +96,10 @@ pytest -q
 
 优先接入获得授权的券商行情接口。AKShare/Tushare 可作为研究数据补充，但需核实接口字段、更新频率、调用限制和授权范围。五档盘口/逐笔数据通常需要 Level-2 或券商授权。“主力资金流向”属于基于成交数据的估算，不是交易所提供的主力账户身份字段。
 
+## 原始作者输入特征对照
+
+原始 AaronKFC 环境实际输入为12个市场特征 + 2个账户状态，共14维；**成交量没有进入原始网络输入**。具体列顺序、归一化方式、原始网络参数及A股适配边界见 [docs/REFERENCE_INPUT_PARITY.md](docs/REFERENCE_INPUT_PARITY.md)。新增 `src/irdpg/features/reference_irdpg.py` 提供不依赖成交量的 reference feature profile；旧 `technical.py` 的 OHLCV 特征仍保留给现有基线，二者不可混称。
+
 ## iRDPG 算法实现（新增研究模块）
 
 论文定义的 iRDPG 是 imitative Recurrent Deterministic Policy Gradient，不是 PPO。当前新增文件：
