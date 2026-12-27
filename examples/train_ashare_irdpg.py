@@ -246,7 +246,7 @@ def main():
         "unique_symbol_count": len(set(map(str, data["symbols"]))),
         "feature_count": F, "hidden_dim": cfg.hidden_dim,
         "num_layers": cfg.num_layers, "episodes": a.episodes,
-        "risk_reward": {"formula":"DSR + return_reward_weight * daily_return - drawdown_penalty * current_drawdown",
+        "risk_reward": {"formula":"DSR + return_reward_weight * daily_return - drawdown_penalty * incremental_drawdown_increase",
                         "return_reward_weight":a.return_reward_weight,
                         "drawdown_penalty":a.drawdown_penalty},
         "demo_episodes": a.demo_episodes, "pretrain_updates": a.pretrain_updates,
