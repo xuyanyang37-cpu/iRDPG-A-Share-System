@@ -2,6 +2,7 @@ import numpy as np
 import torch
 from src.irdpg.rl.irdpg_agent import IRDPGAgent, IRDPGConfig
 from src.irdpg.rl.irdpg_replay import EpisodePrioritizedReplay, IRDPGTransition
+from src.irdpg.env.ashare_portfolio_env import ASharePortfolioEnv
 
 def make_episode(n=8,obs_dim=5,action_dim=3):
     result=[]; prev=np.zeros(action_dim,dtype=np.float32)
