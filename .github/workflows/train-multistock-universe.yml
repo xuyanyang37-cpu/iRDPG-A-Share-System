@@ -2,7 +2,7 @@ name: Build and train deduplicated A-share universe iRDPG
 
 on:
   push:
-    branches: [feature/multistock-universe-training]
+    branches: [feature/multistock-universe-training, fix/resilient-market-data-fallback]
   pull_request:
     branches: [feature/all-stock-watchlist]
   workflow_dispatch:
@@ -36,13 +36,15 @@ jobs:
       - name: Install research dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install numpy pandas pyyaml pytest akshare baostock
+          pip install numpy pandas pyyaml pytest akshare baostock requests
           pip install torch --index-url https://download.pytorch.org/whl/cpu
       - name: Build deduplicated SSE50 + CSI300 + white-chip universe
+        timeout-minutes: 300
         run: |
           python examples/build_ashare_universe.py \
             --start "${{ inputs.start_date || '20200101' }}" \
             --max-stocks "${{ inputs.max_stocks || '500' }}" \
+            --delay 0.15 \
             --data-dir data/multistock
       - name: Validate panel and unique symbols
         run: |
