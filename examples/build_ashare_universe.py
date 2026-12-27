@@ -57,8 +57,8 @@ def baostock_stock_basics(end_date):
                 rows.append(rs.get_row_data())
             if rows:
                 frame=pd.DataFrame(rows,columns=rs.fields)
-                frame=frame[frame["code"].str.match(r"^(sh|sz)\\.(600|601|603|605|688|000|001|002|003|300|301)",na=False)]
-                frame["code"]=frame["code"].str.replace(r"^(sh|sz)\\.","",regex=True)
+                frame=frame[frame["code"].str.match(r"^(sh|sz)\.(600|601|603|605|688|000|001|002|003|300|301)",na=False)]
+                frame["code"]=frame["code"].str.replace(r"^(sh|sz)\.","",regex=True)
                 return frame.rename(columns={"code":"代码","code_name":"名称"})[["代码","名称"]]
         except Exception as exc: last_error=exc
     raise RuntimeError(f"BaoStock A-share list unavailable: {last_error}")
@@ -126,7 +126,14 @@ def _normalize_daily(x):
     x["date"]=pd.to_datetime(x["date"],errors="coerce")
     for col in needed[1:]+["amount","turnover"]:
         if col in x: x[col]=pd.to_numeric(x[col],errors="coerce")
-    return x.dropna(subset=["date","open","high","low","close"]).drop_duplicates("date").sort_values("date")
+    if "amount" not in x.columns: x["amount"]=np.nan
+    if "volume" not in x.columns: x["volume"]=np.nan
+    x=x.dropna(subset=["date","open","high","low","close"])
+    x=x[(x["open"]>0)&(x["high"]>0)&(x["low"]>0)&(x["close"]>0)&(x["high"]>=x["low"])]
+    duplicate_count=int(x.duplicated("date",keep="last").sum())
+    x=x.drop_duplicates("date",keep="last").sort_values("date")
+    x.attrs["duplicate_dates_removed"]=duplicate_count
+    return x
 
 def daily_frame(code, start, end):
     errors=[]
@@ -174,8 +181,8 @@ def features(g):
 def main():
     p=argparse.ArgumentParser()
     p.add_argument("--start",default="20200101"); p.add_argument("--end",default=pd.Timestamp.today().strftime("%Y%m%d"))
-    p.add_argument("--data-dir",default="data/multistock"); p.add_argument("--max-stocks",type=int,default=500)
-    p.add_argument("--delay",type=float,default=0.25); p.add_argument("--whitechip-only",action="store_true")
+    p.add_argument("--data-dir",default="data/multistock"); p.add_argument("--max-stocks",type=int,default=5500)
+    p.add_argument("--delay",type=float,default=0.15); p.add_argument("--whitechip-only",action="store_true")
     a=p.parse_args(); out=Path(a.data_dir); out.mkdir(parents=True,exist_ok=True)
     s50=index_codes("000016"); c300=index_codes("000300")
     pool={}
@@ -190,25 +197,30 @@ def main():
         print(f"[FALLBACK] AkShare stock list unavailable: {exc}; switching to BaoStock",flush=True)
         basics=baostock_stock_basics(a.end)
         code_col,name_col="代码","名称"
-    white=[]; screen_log=[]
+    white=[]; screen_log=[]; market_codes=set()
     for _,row in basics.iterrows():
         code=norm_code(row[code_col]); name=str(row[name_col])
         if not code or "ST" in name.upper() or "退" in name: continue
-        if code in pool: continue
+        # 扩展到全部可识别的正常 A 股；指数成分与白马标签作为来源标签保留。
+        market_codes.add(code)
+        pool.setdefault(code,set()).add("A_SHARE_MARKET")
         ok,reason=white_chip_pass(code,[pd.Timestamp(a.end).year-3,pd.Timestamp(a.end).year-2,pd.Timestamp(a.end).year-1])
         screen_log.append({"symbol":code,"name":name,"pass":ok,"reason":reason})
-        if ok: white.append(code); pool.setdefault(code,set()).add("WHITE_CHIP")
+        if ok:
+            white.append(code)
+            pool.setdefault(code,set()).add("WHITE_CHIP")
         time.sleep(a.delay)
     symbols=sorted(pool)
     if a.whitechip_only: symbols=[s for s in symbols if "WHITE_CHIP" in pool[s]]
-    # Deterministic balanced cap: index constituents first, then quality names.
-    symbols=sorted(symbols,key=lambda s:(0 if "SSE50" in pool[s] else 1 if "CSI300" in pool[s] else 2,s))[:a.max_stocks]
+    # 优先保留指数核心成分，其次严格财务筛选通过的白马股，再纳入其他正常 A 股。
+    symbols=sorted(symbols,key=lambda s:(0 if "SSE50" in pool[s] else 1 if "CSI300" in pool[s] else 2 if "WHITE_CHIP" in pool[s] else 3,s))[:a.max_stocks]
     names=dict(zip(basics[code_col].map(norm_code),basics[name_col].astype(str)))
-    rows=[]; loaded=[]
+    rows=[]; loaded=[]; duplicate_counts={}
     for i,s in enumerate(symbols,1):
         try:
             f=daily_frame(s,a.start,a.end)
             if f is not None and len(f)>=120:
+                duplicate_counts[s]=int(f.attrs.get("duplicate_dates_removed",0))
                 f["symbol"]=s; f["name"]=names.get(s,""); f["sources"]=";".join(sorted(pool[s]))
                 rows.append(f); loaded.append(s)
             print(f"[DATA] {i}/{len(symbols)} {s} rows={0 if f is None else len(f)}",flush=True)
@@ -218,15 +230,30 @@ def main():
     long=pd.concat(rows,ignore_index=True)
     dates=pd.DatetimeIndex(sorted(long.date.unique())); syms=sorted(loaded)
     T,N=len(dates),len(syms); F=8
-    arrays={k:np.full((T,N),np.nan,dtype=np.float64) for k in ("open","high","low","close")}
+    arrays={k:np.full((T,N),np.nan,dtype=np.float64) for k in ("open","high","low","close","volume","amount")}
     feat=np.zeros((T,N,F),dtype=np.float32); suspended=np.ones((T,N),dtype=bool)
+    per_symbol_quality=[]
     for j,s in enumerate(syms):
         g=long[long.symbol==s].sort_values("date").drop_duplicates("date").set_index("date").reindex(dates)
         for k in arrays: arrays[k][:,j]=g[k].to_numpy(dtype=float)
-        suspended[:,j]=~np.isfinite(arrays["close"][:,j])
-        # Forward-fill prices for valuation only; suspension mask prevents trades on missing sessions.
-        for k in arrays: arrays[k][:,j]=pd.Series(arrays[k][:,j]).ffill().to_numpy()
         valid=g[["open","high","low","close","volume"]].notna().all(axis=1)
+        valid &= (g["open"]>0)&(g["high"]>0)&(g["low"]>0)&(g["close"]>0)&(g["high"]>=g["low"])
+        positions=np.flatnonzero(valid.to_numpy())
+        first=int(positions[0]) if len(positions) else None
+        last=int(positions[-1]) if len(positions) else None
+        span=(last-first+1) if first is not None else 0
+        per_symbol_quality.append({
+          "symbol":s,"valid_daily_rows":int(valid.sum()),
+          "panel_calendar_days":int(T),
+          "missing_sessions_after_listing":int(span-int(valid.sum())),
+          "coverage_after_listing":round(float(valid.sum()/span),6) if span else 0.0,
+          "first_valid_date":str(dates[first].date()) if first is not None else None,
+          "last_valid_date":str(dates[last].date()) if last is not None else None,
+          "duplicate_dates_removed":int(duplicate_counts.get(s,0))
+        })
+        suspended[:,j]=~valid.to_numpy()
+        # 仅为组合估值前向填充价格；缺失/停牌日仍由 suspended 掩码禁止交易。
+        for k in arrays: arrays[k][:,j]=pd.Series(arrays[k][:,j]).ffill().to_numpy()
         ff=features(g.loc[valid])
         feat[valid.to_numpy(),j,:]=ff.to_numpy(dtype=np.float32)
     valid_rows=np.isfinite(arrays["close"]).any(axis=1)
@@ -236,15 +263,24 @@ def main():
     for k in arrays: arrays[k]=np.nan_to_num(arrays[k],nan=0.0)
     np.savez_compressed(out/"panel.npz",dates=dates.strftime("%Y-%m-%d").to_numpy(dtype="U10"),
       symbols=np.asarray(syms,dtype="U6"),features=feat,open=arrays["open"],high=arrays["high"],
-      low=arrays["low"],close=arrays["close"],suspended=suspended)
+      low=arrays["low"],close=arrays["close"],volume=arrays["volume"],amount=arrays["amount"],suspended=suspended)
+    membership_count=sum(len(v) for v in pool.values())
+    total_valid_rows=int(sum(x["valid_daily_rows"] for x in per_symbol_quality))
+    total_missing_after_listing=int(sum(x["missing_sessions_after_listing"] for x in per_symbol_quality))
     meta={"symbols":syms,"symbol_count":N,"unique_symbol_count":len(set(syms)),
-      "duplicates_removed":int(len(s50)+len(c300)+len(white)-len(set(s50)|set(c300)|set(white))),
-      "source_counts":{"SSE50":len(s50),"CSI300":len(c300),"WHITE_CHIP_passed":len(white)},
+      "duplicates_removed":int(membership_count-len(pool)),
+      "source_counts":{"SSE50":len(s50),"CSI300":len(c300),"A_SHARE_MARKET":len(market_codes),"WHITE_CHIP_passed":len(white)},
       "requested_date_start":pd.to_datetime(a.start).strftime("%Y-%m-%d"),"requested_date_end":pd.to_datetime(a.end).strftime("%Y-%m-%d"),
       "actual_panel_date_start":str(dates.min().date()),"actual_panel_date_end":str(dates.max().date()),
       "data_frequency":"daily OHLCV","calendar_date_count":int(len(dates)),
       "white_chip_rule":"3 completed annual records; each year net profit>0, ROE>=10%, operating cash flow (or positive per-share operating cash flow proxy)>0; unavailable fields fail closed",
-      "screen_log":screen_log,"loaded_symbols":syms}
+      "screen_log":screen_log,"loaded_symbols":syms,
+      "panel_quality":{"valid_daily_rows":total_valid_rows,
+        "missing_sessions_after_listing":total_missing_after_listing,
+        "mean_coverage_after_listing":round(float(np.mean([x["coverage_after_listing"] for x in per_symbol_quality])),6),
+        "duplicate_daily_rows_removed":int(sum(x["duplicate_dates_removed"] for x in per_symbol_quality)),
+        "symbols_below_80pct_coverage":[x["symbol"] for x in per_symbol_quality if x["coverage_after_listing"]<0.8]},
+      "per_symbol_quality":per_symbol_quality}
     (out/"universe_manifest.json").write_text(json.dumps(meta,ensure_ascii=False,indent=2),encoding="utf-8")
     long[long.symbol.isin(syms)].to_csv(out/"daily_long.csv",index=False,encoding="utf-8-sig")
     print(json.dumps(meta,ensure_ascii=False,indent=2),flush=True)

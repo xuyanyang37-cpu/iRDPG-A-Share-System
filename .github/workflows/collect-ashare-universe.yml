@@ -1,0 +1,100 @@
+name: Collect and validate full A-share daily universe
+
+on:
+  push:
+    branches: [feature/collect-first-multistock]
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: "Daily history start date YYYYMMDD"
+        required: true
+        default: "20200101"
+      end_date:
+        description: "Daily history end date YYYYMMDD"
+        required: true
+        default: "20261227"
+      max_stocks:
+        description: "Maximum A-share universe size; 5500 targets the broad current market"
+        required: true
+        default: "5500"
+
+concurrency:
+  group: ashare-collect-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  collect-and-validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+      - name: Install data and validation dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy pandas pyyaml pytest akshare baostock requests
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Verify training entry points import correctly
+        run: |
+          python examples/train_ashare_irdpg.py --help
+          python examples/walk_forward_ashare.py --help
+      - name: Collect SSE50, CSI300, white-chip and broad A-share universe
+        timeout-minutes: 330
+        run: |
+          python examples/build_ashare_universe.py \
+            --start "${{ inputs.start_date || '20200101' }}" \
+            --end "${{ inputs.end_date || '20261227' }}" \
+            --max-stocks "${{ inputs.max_stocks || '5500' }}" \
+            --delay 0.15 \
+            --data-dir data/multistock
+      - name: Validate deduplication, chronology and data quality
+        run: |
+          python - <<'PY'
+          import json, numpy as np
+          from pathlib import Path
+          root=Path("data/multistock")
+          m=json.loads((root/"universe_manifest.json").read_text(encoding="utf-8"))
+          d=np.load(root/"panel.npz",allow_pickle=False)
+          symbols=list(map(str,d["symbols"]))
+          dates=list(map(str,d["dates"]))
+          assert symbols and len(symbols)==len(set(symbols)), "duplicate or empty symbol list"
+          assert len(dates)==len(set(dates)), "duplicate dates"
+          assert dates==sorted(dates), "dates are not chronological"
+          assert d["features"].shape[0]==len(dates)
+          assert d["features"].shape[1]==len(symbols)
+          assert d["open"].shape==d["high"].shape==d["low"].shape==d["close"].shape==d["suspended"].shape
+          assert d["volume"].shape==d["amount"].shape==d["close"].shape
+          assert np.isfinite(d["features"]).all(), "non-finite feature values"
+          assert np.isfinite(d["close"]).all(), "non-finite close prices"
+          assert (d["close"]>=0).all(), "negative close price"
+          assert m["symbol_count"]==len(symbols)==m["unique_symbol_count"]
+          assert m["actual_panel_date_start"]==dates[0]
+          assert m["actual_panel_date_end"]==dates[-1]
+          q=m.get("panel_quality",{})
+          print(json.dumps({
+            "symbol_count":len(symbols),"calendar_days":len(dates),
+            "date_start":dates[0],"date_end":dates[-1],
+            "source_counts":m.get("source_counts"),
+            "duplicates_removed":m.get("duplicates_removed"),
+            "valid_daily_rows":q.get("valid_daily_rows"),
+            "missing_sessions_after_listing":q.get("missing_sessions_after_listing"),
+            "mean_coverage_after_listing":q.get("mean_coverage_after_listing"),
+            "white_chip_passed":m.get("source_counts",{}).get("WHITE_CHIP_passed",0)
+          },ensure_ascii=False,indent=2))
+          PY
+      - name: Upload complete dataset for a later manual training run
+        uses: actions/upload-artifact@v4
+        with:
+          name: ashare-universe-dataset
+          path: |
+            data/multistock/panel.npz
+            data/multistock/daily_long.csv
+            data/multistock/universe_manifest.json
+          if-no-files-found: error
+          retention-days: 30

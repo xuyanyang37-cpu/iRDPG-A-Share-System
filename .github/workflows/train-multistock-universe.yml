@@ -1,34 +1,39 @@
-name: Build and train deduplicated A-share universe iRDPG
+name: Train multi-stock iRDPG from a completed dataset
 
 on:
-  push:
-    branches: [feature/multistock-universe-training, fix/resilient-market-data-fallback]
-  pull_request:
-    branches: [feature/all-stock-watchlist]
   workflow_dispatch:
     inputs:
-      start_date:
-        description: "Daily history start date YYYYMMDD"
+      dataset_run_id:
+        description: "Successful collection workflow run ID (from Collect and validate full A-share daily universe)"
         required: true
-        default: "20200101"
-      end_date:
-        description: "Daily history end date YYYYMMDD"
-        required: true
-        default: "20261227"
-      max_stocks:
-        description: "Maximum portfolio universe size (500 includes all index constituents plus white-chip additions when available)"
-        required: true
-        default: "500"
+        type: string
       episodes:
         description: "Training episodes"
         required: true
         default: "30"
+        type: string
+      hidden_dim:
+        description: "GRU hidden dimension"
+        required: true
+        default: "512"
+        type: string
+      num_layers:
+        description: "GRU layers"
+        required: true
+        default: "6"
+        type: string
+      max_assets:
+        description: "Maximum liquid candidate stocks for the portfolio Actor (ranked on training data only)"
+        required: true
+        default: "100"
+        type: string
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
-  train-multistock:
+  train-and-oos:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
@@ -37,52 +42,82 @@ jobs:
         with:
           python-version: "3.11"
           cache: "pip"
-      - name: Install research dependencies
+      - name: Install training dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install numpy pandas pyyaml pytest akshare baostock requests
+          pip install numpy pandas pyyaml pytest
           pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - name: Build deduplicated SSE50 + CSI300 + white-chip universe
-        timeout-minutes: 300
-        run: |
-          python examples/build_ashare_universe.py \
-            --start "${{ inputs.start_date || '20200101' }}" \
-            --end "${{ inputs.end_date || '20261227' }}" \
-            --max-stocks "${{ inputs.max_stocks || '500' }}" \
-            --delay 0.15 \
-            --data-dir data/multistock
-      - name: Validate panel and unique symbols
+      - name: Download dataset from the specified completed collection run
+        uses: actions/download-artifact@v4
+        with:
+          name: ashare-universe-dataset
+          run-id: ${{ inputs.dataset_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: data/multistock
+      - name: Validate dataset before training
         run: |
           python - <<'PY'
           import json, numpy as np
-          m=json.load(open("data/multistock/universe_manifest.json",encoding="utf-8"))
-          d=np.load("data/multistock/panel.npz",allow_pickle=True)
-          s=list(map(str,d["symbols"]))
-          assert len(s)==len(set(s)), "duplicate stock codes remain"
-          assert len(s)>=10 and d["features"].shape[1]==len(s)
-          assert d["open"].shape==d["close"].shape==d["high"].shape==d["low"].shape
-          print(json.dumps({"symbols":len(s),"date_count":len(d["dates"]),"sources":m["source_counts"],"duplicates_removed":m["duplicates_removed"]},ensure_ascii=False))
+          from pathlib import Path
+          root=Path("data/multistock")
+          m=json.loads((root/"universe_manifest.json").read_text(encoding="utf-8"))
+          d=np.load(root/"panel.npz",allow_pickle=False)
+          symbols=list(map(str,d["symbols"])); dates=list(map(str,d["dates"]))
+          assert len(symbols)>=10 and len(symbols)==len(set(symbols))
+          assert dates==sorted(dates) and len(dates)==len(set(dates))
+          assert d["features"].shape[:2]==(len(dates),len(symbols))
+          assert np.isfinite(d["features"]).all()
+          assert m["symbol_count"]==len(symbols)==m["unique_symbol_count"]
+          assert len(dates)>=100, "not enough history for an independent chronological holdout"
+          print(f"Validated {len(symbols)} unique stocks x {len(dates)} dates; {dates[0]} to {dates[-1]}")
           PY
-      - name: Train 6-layer 512-unit iRDPG and evaluate chronological holdout
+      - name: Verify the fixed training entry point
+        run: python examples/train_ashare_irdpg.py --help
+      - name: Train iRDPG and evaluate untouched chronological holdout
         run: |
           python examples/train_ashare_irdpg.py \
             --data data/multistock/panel.npz \
-            --episodes "${{ inputs.episodes || '30' }}" \
+            --train-ratio 0.8 \
+            --max-assets "${{ inputs.max_assets }}" \
+            --episodes "${{ inputs.episodes }}" \
             --demo-episodes 8 \
             --pretrain-updates 40 \
             --updates-per-episode 3 \
             --batch-size 4 \
-            --hidden-dim 512 \
-            --num-layers 6 \
+            --hidden-dim "${{ inputs.hidden_dim }}" \
+            --num-layers "${{ inputs.num_layers }}" \
             --output training-output/multistock/oos_report.json
-      - name: Upload dataset manifest, OOS report, and checkpoint
+      - name: Independently validate OOS report and benchmark comparison
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          p=Path("training-output/multistock/oos_report.json")
+          r=json.loads(p.read_text(encoding="utf-8"))
+          assert r["symbol_count"]==r["unique_symbol_count"]
+          assert r["symbol_count"]<=r["dataset_symbol_count"]
+          assert r["candidate_selection"]["method"].startswith("highest mean daily")
+          assert r["oos_dates"]>=20
+          assert r["train_end"] < r["test_start"]
+          assert "total_return" in r["iRDPG"]
+          assert "total_return" in r["equal_weight_rebalanced"]
+          assert r["normalization_fit"]=="training dates only"
+          print(json.dumps({
+            "stocks":r["symbol_count"],"train_dates":r["train_dates"],
+            "oos_dates":r["oos_dates"],"train_end":r["train_end"],
+            "test_start":r["test_start"],"test_end":r["test_end"],
+            "iRDPG":r["iRDPG"],
+            "equal_weight_rebalanced":r["equal_weight_rebalanced"],
+            "oos_action_std_mean":r["oos_stock_weight_std_mean"]
+          },ensure_ascii=False,indent=2))
+          PY
+      - name: Upload model checkpoint, normalization and independent OOS report
         uses: actions/upload-artifact@v4
         with:
-          name: irdpg-multistock-training-results
+          name: irdpg-multistock-model-and-oos
           path: |
-            data/multistock/universe_manifest.json
-            data/multistock/panel.npz
             training-output/multistock/oos_report.json
             training-output/multistock/irdpg_multistock_checkpoint.pt
             training-output/multistock/feature_normalization.npz
+          if-no-files-found: error
           retention-days: 30
