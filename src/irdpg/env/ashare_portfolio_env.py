@@ -13,7 +13,8 @@ class ASharePortfolioEnv:
                  initial_cash=1_000_000.0,max_positions=10,max_weight=0.15,
                  commission_rate=0.0003,min_commission=5.0,stamp_tax_rate=0.0005,
                  transfer_fee_rate=0.00001,slippage_rate=0.001,lot_size=100,
-                 dsr_eta=0.01,episode_start=0,episode_end=None):
+                 dsr_eta=0.01,episode_start=0,episode_end=None,
+                 return_reward_weight=5.0,drawdown_penalty=2.0):
         self.features=np.asarray(features,dtype=np.float32)
         self.open=np.asarray(open_price,dtype=np.float64)
         self.high=np.asarray(high_price,dtype=np.float64)
@@ -36,7 +37,10 @@ class ASharePortfolioEnv:
         self.episode_end=self.T-1 if episode_end is None else int(episode_end)
         if self.episode_start<0 or self.episode_end>=self.T or self.episode_end-self.episode_start<2:
             raise ValueError("episode 日期范围无效，至少需要三个交易日")
-        self.dsr_eta=float(dsr_eta); self.reset()
+        self.dsr_eta=float(dsr_eta)
+        self.return_reward_weight=float(return_reward_weight)
+        self.drawdown_penalty=float(drawdown_penalty)
+        self.reset()
 
     @staticmethod
     def _mask(x,shape,default):
@@ -133,14 +137,16 @@ class ASharePortfolioEnv:
         marked=np.where(np.isfinite(close)&(close>0),close,0.0)
         self.equity=max(0.0,self.cash+float(np.dot(self.shares,marked)))
         account_return=self.equity/max(previous_equity,1e-12)-1.0
-        reward=self.dsr(account_return)
+        dsr_reward=self.dsr(account_return)
         self.last_return=account_return
         self.peak=max(self.peak,self.equity)
         drawdown=self.equity/max(self.peak,1e-12)-1.0
+        reward=(dsr_reward + self.return_reward_weight*account_return
+                - self.drawdown_penalty*max(0.0,-drawdown))
         self.index=next_day
         terminated=self.index>=self.episode_end
-        info={"equity":self.equity,"account_return":account_return,"dsr_reward":reward,
-              "drawdown":drawdown,"cash":self.cash,"shares":self.shares.copy(),
+        info={"equity":self.equity,"account_return":account_return,"dsr_reward":dsr_reward,
+              "drawdown":drawdown,"risk_adjusted_reward":reward,"cash":self.cash,"shares":self.shares.copy(),
               "target_weights":target.copy(),
               "sellable_shares":self.shares-self.locked_shares,
               "execution_day":self.index,**order_info}

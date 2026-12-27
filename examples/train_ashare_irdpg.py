@@ -122,6 +122,8 @@ def main():
     p.add_argument("--hidden-dim", type=int, default=512)
     p.add_argument("--num-layers", type=int, default=2)
     p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--return-reward-weight", type=float, default=5.0)
+    p.add_argument("--drawdown-penalty", type=float, default=2.0)
     p.add_argument("--price-mode", choices=["qfq","raw"], default="qfq",
                    help="qfq: 用 adj_factor 把价格还原为前复权序列（推荐）；raw: 原始不复权价")
     p.add_argument("--output", default="training-output/multistock/oos_report.json")
@@ -199,7 +201,9 @@ def main():
     max_weight = min(0.15, 1.0 / max_positions)
     train_env = make_env(data, 0, train_end, episode_start=0,
                          episode_end=train_end - 1,
-                         max_positions=max_positions, max_weight=max_weight)
+                         max_positions=max_positions, max_weight=max_weight,
+                         return_reward_weight=a.return_reward_weight,
+                         drawdown_penalty=a.drawdown_penalty)
     expert_weights = build_expert(data, train_end, max_positions, max_weight)
     expert_policy = indexed_weight_policy(train_env, expert_weights)
     obs_dim = train_env.reset().shape[0]
@@ -242,6 +246,9 @@ def main():
         "unique_symbol_count": len(set(map(str, data["symbols"]))),
         "feature_count": F, "hidden_dim": cfg.hidden_dim,
         "num_layers": cfg.num_layers, "episodes": a.episodes,
+        "risk_reward": {"formula":"DSR + return_reward_weight * daily_return - drawdown_penalty * current_drawdown",
+                        "return_reward_weight":a.return_reward_weight,
+                        "drawdown_penalty":a.drawdown_penalty},
         "demo_episodes": a.demo_episodes, "pretrain_updates": a.pretrain_updates,
         "train_dates": train_end, "oos_dates": T - train_end,
         "train_start": str(pd.to_datetime(data["dates"][0])),
