@@ -59,18 +59,18 @@ public class LocalModel implements AutoCloseable {
                     .append(String.format(Locale.US,"%.4f",stockWeight))
                     .append("，现金=")
                     .append(String.format(Locale.US,"%.4f",cashWeight));
-            result.append("\\n仓位解释：").append(stance)
+            result.append("\n仓位解释：").append(stance)
                     .append("（股票 ").append(String.format(Locale.US,"%.1f",stockWeight*100))
                     .append("%，现金 ").append(String.format(Locale.US,"%.1f",cashWeight*100)).append("%）");
             if(crossStock) {
-                result.append("\\n跨股票推理：实验性参考（模型仅用")
+                result.append("\n跨股票推理：实验性参考（模型仅用")
                         .append(model.getTrainedSymbol())
                         .append("训练，尚未完成该股票独立样本外验证）");
             } else {
-                result.append("\\n模型训练标的：").append(model.getTrainedSymbol())
+                result.append("\n模型训练标的：").append(model.getTrainedSymbol())
                         .append("；历史样本外表现仍需谨慎评估");
             }
-            result.append("\\n提示：这是模型仓位倾向，不是确定性涨跌预测或自动买卖指令。");
+            result.append("\n提示：这是模型仓位倾向，不是确定性涨跌预测或自动买卖指令。");
 
             String prediction=result.toString();
             lastInferenceBarBySymbol.put(stock.code,built.latestBarCloseTime);
