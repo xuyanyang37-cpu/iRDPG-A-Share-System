@@ -12,7 +12,7 @@ Java Android application. The APK build workflow packages the selected trained G
 
 ## Critical input and deployment boundary
 
-The model expects 100 synchronized feature rows in the exact symbol order and feature-column order used during training. The feature normalization vectors are packaged, but the feature-column names and a verified Android-side daily OHLCV history pipeline are not yet connected to the UI. The existing seven-stock quote screen and the separate minute-feature builder are **not** valid substitutes for the 100-asset daily feature panel.
+The model expects 100 synchronized feature rows in the exact symbol order and feature-column order used during training. The manifest now fixes the exact eight training columns in order: `ret1, ret5, intraday, range, ma5_gap, ma20_gap, relative_volume, turnover_pct`; it also records training-split mean/std normalization and clipping to [-10, 10]. A verified Android-side daily OHLCV history pipeline is not yet connected to the UI. The existing seven-stock quote screen and the separate minute-feature builder are **not** valid substitutes for the 100-asset daily feature panel.
 
 Therefore version 1.0.2 is an adapter and integration milestone, not a live signal release. The current screen must continue to withhold buy/sell signals until a point-in-time, correctly ordered daily feature pipeline and account-state source are connected and validated against the training preprocessing. Never pass one stock's quote or the 47-dimensional minute feature vector into the 903-dimensional GRU4 model.
 
