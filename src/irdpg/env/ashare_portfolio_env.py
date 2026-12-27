@@ -93,6 +93,8 @@ class ASharePortfolioEnv:
 
     def _execute_next_open(self,target,day):
         op=self.open[day]
+        buy_notional=0.0
+        sell_notional=0.0
         # Yesterday's purchases become sellable today; today's new buys are locked.
         self.locked_shares.fill(0)
         valid=np.isfinite(op)&(op>0)&(~self.suspended[day])
@@ -109,6 +111,7 @@ class ASharePortfolioEnv:
             if qty<=0: continue
             px=op[j]*(1-self.slippage_rate); notional=qty*px
             self.cash+=notional-self._fee(notional,True)
+            sell_notional+=notional
             self.shares[j]-=qty
             if self.shares[j]==0: self.locked_shares[j]=0
         # Buy only if not locked at limit-up; lot-size rounding and cash check.
@@ -126,9 +129,11 @@ class ASharePortfolioEnv:
             if qty<=0: continue
             notional=qty*px; fee=self._fee(notional,False)
             self.cash-=notional+fee
+            buy_notional+=notional
             self.shares[j]+=qty
             self.locked_shares[j]+=qty
-        return {"cash_after_orders":self.cash}
+        traded_notional=buy_notional+sell_notional
+        return {"cash_after_orders":self.cash,"buy_notional":buy_notional,"sell_notional":sell_notional,"traded_notional":traded_notional}
 
     def step(self,action):
         if self.index>=self.episode_end: raise RuntimeError("episode 已结束，请 reset")
@@ -151,10 +156,16 @@ class ASharePortfolioEnv:
         self.previous_drawdown=current_drawdown
         self.index=next_day
         terminated=self.index>=self.episode_end
+        position_values=self.shares*marked
+        actual_weights=np.concatenate([position_values/max(self.equity,1e-12),np.asarray([self.cash/max(self.equity,1e-12)])])
+        turnover=order_info["traded_notional"]/max(previous_equity,1e-12)
         info={"equity":self.equity,"account_return":account_return,"dsr_reward":dsr_reward,
               "drawdown":drawdown,"drawdown_increase":drawdown_increase,
-              "risk_adjusted_reward":reward,"cash":self.cash,"shares":self.shares.copy(),
-              "target_weights":target.copy(),
-              "sellable_shares":self.shares-self.locked_shares,
+              "risk_adjusted_reward":reward,"cash":self.cash,"cash_weight":float(actual_weights[-1]),
+              "shares":self.shares.copy(),"actual_weights":actual_weights,
+              "stock_exposure":float(actual_weights[:-1].sum()),
+              "active_positions":int(np.count_nonzero(self.shares)),"turnover":float(turnover),
+              "buy_notional":order_info["buy_notional"],"sell_notional":order_info["sell_notional"],
+              "target_weights":target.copy(),"sellable_shares":self.shares-self.locked_shares,
               "execution_day":self.index,**order_info}
         return self._observation(),float(reward),terminated,False,info
