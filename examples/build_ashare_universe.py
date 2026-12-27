@@ -331,6 +331,7 @@ def main():
         limit_down_locked[1:,j]=(pct[1:]<=-(ratio[1:]-0.005))&one_price[1:]
     valid_rows=np.isfinite(arrays["close"]).any(axis=1)
     dates=dates[valid_rows]; feat=feat[valid_rows]; suspended=suspended[valid_rows]
+    limit_up_locked=limit_up_locked[valid_rows]; limit_down_locked=limit_down_locked[valid_rows]
     for k in arrays: arrays[k]=arrays[k][valid_rows]
     # Fill initial pre-listing holes with zero; they remain suspended and never tradable.
     for k in arrays: arrays[k]=np.nan_to_num(arrays[k],nan=0.0)
