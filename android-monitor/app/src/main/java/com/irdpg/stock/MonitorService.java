@@ -9,28 +9,27 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import java.util.ArrayList;
 
 public class MonitorService extends Service {
     private static final String CHANNEL="irdpg_monitor";
     private final Handler handler=new Handler(Looper.getMainLooper());
-    private final String[] codes={"002600","002642","002017","603178","002724","002583","000525"};
-    private final String[] names={"领益智造","荣联科技","东信和平","圣龙股份","海洋王","海能达","红太阳"};
     private final MarketClient market=new MarketClient();
-    private final StockDbHelper db=new StockDbHelper(this);
+    private StockDbHelper db;
     private boolean running;
-    @Override public void onCreate(){super.onCreate();createChannel();startForeground(7,buildNotification("后台行情监控启动中"));}
+    @Override public void onCreate(){super.onCreate();db=new StockDbHelper(this);createChannel();startForeground(7,buildNotification("后台行情监控启动中"));}
     @Override public int onStartCommand(Intent intent,int flags,int startId){if(!running){running=true;handler.post(poll);}return START_STICKY;}
     private final Runnable poll=new Runnable(){@Override public void run(){
         new Thread(new Runnable(){@Override public void run(){
-            int ok=0;
-            for(int i=0;i<codes.length;i++){
-                try{Stock s=new Stock(codes[i],names[i]);market.fetch(s);db.save(s);ok++;if(s.changePct<=-9.0)sendAlert(s);}
+            ArrayList<Stock> stocks=db.getWatchStocks(); int ok=0;
+            for(Stock s:stocks){
+                try{market.fetch(s);db.save(s);ok++;if(s.changePct<=-9.0)sendAlert(s);}
                 catch(Exception ignored){}
             }
-            final int count=ok;
+            final int count=ok, total=stocks.size();
             handler.post(new Runnable(){@Override public void run(){
                 NotificationManager nm=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
-                nm.notify(7,buildNotification("本轮联网更新 "+count+"/7；历史数据已保存在手机"));
+                nm.notify(7,buildNotification("本轮行情更新 "+count+"/"+total+"；监控自选股 "+total+"只"));
                 if(running)handler.postDelayed(poll,60000L);
             }});
         }}).start();
@@ -46,6 +45,6 @@ public class MonitorService extends Service {
         return b.setSmallIcon(android.R.drawable.ic_menu_info_details).setContentTitle("iRDPG 股票监控").setContentText(text).setOngoing(true).build();
     }
     private void createChannel(){if(Build.VERSION.SDK_INT>=26){NotificationChannel c=new NotificationChannel(CHANNEL,"股票监控",NotificationManager.IMPORTANCE_DEFAULT);((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(c);}}
-    @Override public void onDestroy(){running=false;handler.removeCallbacksAndMessages(null);db.close();super.onDestroy();}
+    @Override public void onDestroy(){running=false;handler.removeCallbacksAndMessages(null);if(db!=null)db.close();super.onDestroy();}
     @Override public IBinder onBind(Intent intent){return null;}
 }
