@@ -1,4 +1,4 @@
-name: Train iRDPG model and build Android APK
+name: Build Android APK with latest GRU4 multi-stock iRDPG
 
 concurrency:
   group: irdpg-android-${{ github.ref }}
@@ -8,81 +8,97 @@ on:
   push:
     paths:
       - 'android-monitor/**'
-      - 'src/irdpg/**'
-      - 'examples/**'
+      - 'tools/export_gru4_android.py'
       - '.github/workflows/android-apk.yml'
   workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
 jobs:
-  train-irdpg:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Restore incremental minute-data cache
-        uses: actions/cache@v4
-        with:
-          path: data/002600/minutes
-          key: 002600-minute-cache-${{ github.run_id }}
-          restore-keys: |
-            002600-minute-cache-
-      - name: Install iRDPG training dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install numpy pandas baostock onnx
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - name: Train full recurrent iRDPG on aligned 1/5/15/30/60-minute bars
-        run: |
-          python examples/train_002600_multiframe_irdpg.py --symbol 002600 --episodes 30 --demo-episodes 5 --pretrain-updates 30
-      - name: Upload acquired market data even if training fails
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: iRDPG-002600-market-data-${{ github.run_number }}
-          path: data/002600/minutes/
-          if-no-files-found: warn
-          retention-days: 90
-      - name: Upload recurrent iRDPG model and OOS report
-        uses: actions/upload-artifact@v4
-        with:
-          name: iRDPG-002600-multiframe-trained
-          path: training-output/irdpg/
-          retention-days: 90
   build-android:
     runs-on: ubuntu-latest
-    needs: train-irdpg
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout app and exporter
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - uses: actions/setup-java@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Download trained iRDPG Actor artifact
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install ONNX export and parity-test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy onnx onnxruntime
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Download the completed GRU4 multi-stock training artifact
         uses: actions/download-artifact@v4
         with:
-          name: iRDPG-002600-multiframe-trained
-          path: training-output/irdpg
-      - name: Package recurrent iRDPG model into APK assets
+          name: irdpg-data-v1-gru4-walkforward-14
+          run-id: 52136639037
+          repository: ${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: training-output/multistock
+
+      - name: Verify and export the latest 4-layer GRU portfolio Actor
         run: |
-          mkdir -p android-monitor/app/src/main/assets/irdpg
-          cp training-output/irdpg/irdpg_actor.onnx android-monitor/app/src/main/assets/irdpg/
-          cp training-output/irdpg/normalization.npz android-monitor/app/src/main/assets/irdpg/
-          cp training-output/irdpg/normalization.json android-monitor/app/src/main/assets/irdpg/
-          cp training-output/irdpg/model_manifest.json android-monitor/app/src/main/assets/irdpg/
-      - name: Build Android APK
+          set -euo pipefail
+          MODEL_DIR="training-output/multistock/fold3_seed42"
+          test -s "$MODEL_DIR/irdpg_multistock_checkpoint.pt"
+          test -s "$MODEL_DIR/feature_normalization.npz"
+          test -s "$MODEL_DIR/oos_report.json"
+          python tools/export_gru4_android.py \
+            --checkpoint "$MODEL_DIR/irdpg_multistock_checkpoint.pt" \
+            --report "$MODEL_DIR/oos_report.json" \
+            --normalization "$MODEL_DIR/feature_normalization.npz" \
+            --output-dir android-monitor/app/src/main/assets/irdpg \
+            --checkpoint-label "fold3_seed42"
+          test -s android-monitor/app/src/main/assets/irdpg/irdpg_actor.onnx
+          test -s android-monitor/app/src/main/assets/irdpg/model_manifest.json
+          cat android-monitor/app/src/main/assets/irdpg/model_manifest.json
+
+      - name: Compile Android debug APK
         working-directory: android-monitor
         run: gradle assembleDebug --no-daemon
-      - name: Upload Android APK and baseline metrics
+
+      - name: Verify APK contains the GRU4 multi-stock model
+        run: |
+          set -euo pipefail
+          APK="android-monitor/app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$APK"
+          unzip -l "$APK" | grep 'assets/irdpg/irdpg_actor.onnx'
+          unzip -l "$APK" | grep 'assets/irdpg/model_manifest.json'
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          m=json.loads(Path("android-monitor/app/src/main/assets/irdpg/model_manifest.json").read_text())
+          assert m["num_layers"] == 4 and m["hidden_dim"] == 512
+          assert m["action_dim"] == m["num_assets"] + 1
+          assert m["deployment_status"].startswith("research_only")
+          print("APK model asset verified:", m["num_layers"], "layers,", m["hidden_dim"], "hidden,", m["num_assets"], "assets")
+          PY
+
+      - name: Upload APK, ONNX model and manifest
         uses: actions/upload-artifact@v4
         with:
-          name: iRDPG-Android-debug
+          name: iRDPG-Android-1.0.1-GRU4-multistock
           path: |
             android-monitor/app/build/outputs/apk/debug/app-debug.apk
-            android-monitor/app/src/main/assets/irdpg/
-          retention-days: 30
+            android-monitor/app/src/main/assets/irdpg/irdpg_actor.onnx
+            android-monitor/app/src/main/assets/irdpg/normalization.json
+            android-monitor/app/src/main/assets/irdpg/feature_normalization.npz
+            android-monitor/app/src/main/assets/irdpg/model_manifest.json
+          retention-days: 90
