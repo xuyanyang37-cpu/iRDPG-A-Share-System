@@ -54,6 +54,9 @@ class ASharePortfolioEnv:
         self.equity=self.initial_cash
         self.peak=self.initial_cash
         self.last_return=0.0
+        # Track drawdown magnitude so the reward penalizes only NEW deterioration,
+        # not the same underwater drawdown repeatedly on every subsequent day.
+        self.previous_drawdown=0.0
         self.dsr=DifferentialSharpeRatio(eta=self.dsr_eta)
         return self._observation()
 
@@ -141,12 +144,16 @@ class ASharePortfolioEnv:
         self.last_return=account_return
         self.peak=max(self.peak,self.equity)
         drawdown=self.equity/max(self.peak,1e-12)-1.0
+        current_drawdown=max(0.0,-drawdown)
+        drawdown_increase=max(0.0,current_drawdown-self.previous_drawdown)
         reward=(dsr_reward + self.return_reward_weight*account_return
-                - self.drawdown_penalty*max(0.0,-drawdown))
+                - self.drawdown_penalty*drawdown_increase)
+        self.previous_drawdown=current_drawdown
         self.index=next_day
         terminated=self.index>=self.episode_end
         info={"equity":self.equity,"account_return":account_return,"dsr_reward":dsr_reward,
-              "drawdown":drawdown,"risk_adjusted_reward":reward,"cash":self.cash,"shares":self.shares.copy(),
+              "drawdown":drawdown,"drawdown_increase":drawdown_increase,
+              "risk_adjusted_reward":reward,"cash":self.cash,"shares":self.shares.copy(),
               "target_weights":target.copy(),
               "sellable_shares":self.shares-self.locked_shares,
               "execution_day":self.index,**order_info}
