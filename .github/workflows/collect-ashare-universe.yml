@@ -18,6 +18,10 @@ on:
         required: true
         default: "5500"
 
+concurrency:
+  group: ashare-collect-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -65,6 +69,7 @@ jobs:
           assert d["features"].shape[0]==len(dates)
           assert d["features"].shape[1]==len(symbols)
           assert d["open"].shape==d["high"].shape==d["low"].shape==d["close"].shape==d["suspended"].shape
+          assert d["volume"].shape==d["amount"].shape==d["close"].shape
           assert np.isfinite(d["features"]).all(), "non-finite feature values"
           assert np.isfinite(d["close"]).all(), "non-finite close prices"
           assert (d["close"]>=0).all(), "negative close price"
