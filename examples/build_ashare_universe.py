@@ -126,6 +126,8 @@ def _normalize_daily(x):
     x["date"]=pd.to_datetime(x["date"],errors="coerce")
     for col in needed[1:]+["amount","turnover"]:
         if col in x: x[col]=pd.to_numeric(x[col],errors="coerce")
+    if "amount" not in x.columns: x["amount"]=np.nan
+    if "volume" not in x.columns: x["volume"]=np.nan
     x=x.dropna(subset=["date","open","high","low","close"])
     x=x[(x["open"]>0)&(x["high"]>0)&(x["low"]>0)&(x["close"]>0)&(x["high"]>=x["low"])]
     duplicate_count=int(x.duplicated("date",keep="last").sum())
@@ -228,7 +230,7 @@ def main():
     long=pd.concat(rows,ignore_index=True)
     dates=pd.DatetimeIndex(sorted(long.date.unique())); syms=sorted(loaded)
     T,N=len(dates),len(syms); F=8
-    arrays={k:np.full((T,N),np.nan,dtype=np.float64) for k in ("open","high","low","close")}
+    arrays={k:np.full((T,N),np.nan,dtype=np.float64) for k in ("open","high","low","close","volume","amount")}
     feat=np.zeros((T,N,F),dtype=np.float32); suspended=np.ones((T,N),dtype=bool)
     per_symbol_quality=[]
     for j,s in enumerate(syms):
@@ -261,7 +263,7 @@ def main():
     for k in arrays: arrays[k]=np.nan_to_num(arrays[k],nan=0.0)
     np.savez_compressed(out/"panel.npz",dates=dates.strftime("%Y-%m-%d").to_numpy(dtype="U10"),
       symbols=np.asarray(syms,dtype="U6"),features=feat,open=arrays["open"],high=arrays["high"],
-      low=arrays["low"],close=arrays["close"],suspended=suspended)
+      low=arrays["low"],close=arrays["close"],volume=arrays["volume"],amount=arrays["amount"],suspended=suspended)
     membership_count=sum(len(v) for v in pool.values())
     total_valid_rows=int(sum(x["valid_daily_rows"] for x in per_symbol_quality))
     total_missing_after_listing=int(sum(x["missing_sessions_after_listing"] for x in per_symbol_quality))
