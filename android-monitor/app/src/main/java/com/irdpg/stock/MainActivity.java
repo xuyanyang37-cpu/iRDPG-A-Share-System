@@ -18,7 +18,8 @@ import java.util.ArrayList;
 import java.util.Locale;
 
 public class MainActivity extends Activity {
-    private static final int MAX_AI_STOCKS_PER_REFRESH=10;\n    private static final int WATCH_PAGE_SIZE=50;
+    private static final int MAX_AI_STOCKS_PER_REFRESH=10;
+    private static final int WATCH_PAGE_SIZE=50;
     private LinearLayout list;
     private TextView modelStatus, dbStatus;
     private EditText stockQuery;
@@ -26,7 +27,8 @@ public class MainActivity extends Activity {
     private final StockSearchClient searchClient = new StockSearchClient();
     private final LocalModel model = new LocalModel();
     private StockDbHelper db;
-    private int refreshCursor=0;\n    private int watchPage=0;
+    private int refreshCursor=0;
+    private int watchPage=0;
     private boolean refreshing=false;
 
     @Override public void onCreate(Bundle b) {
