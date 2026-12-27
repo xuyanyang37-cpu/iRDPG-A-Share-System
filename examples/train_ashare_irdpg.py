@@ -203,7 +203,9 @@ def main():
     max_weight = min(0.15, 1.0 / max_positions)
     train_env = make_env(data, 0, train_end, episode_start=0,
                          episode_end=train_end - 1,
-                         max_positions=max_positions, max_weight=max_weight)
+                         max_positions=max_positions, max_weight=max_weight,
+                         return_reward_weight=a.return_reward_weight,
+                         drawdown_penalty=a.drawdown_penalty)
     expert_weights = build_expert(data, train_end, max_positions, max_weight)
     expert_policy = indexed_weight_policy(train_env, expert_weights)
     obs_dim = train_env.reset().shape[0]
