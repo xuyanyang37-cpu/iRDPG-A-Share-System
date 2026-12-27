@@ -44,6 +44,8 @@ def make_env(data, start, end, **kwargs):
         high_price=data["high"][sl], low_price=data["low"][sl],
         close_price=data["close"][sl],
         suspended=data["suspended"][sl] if "suspended" in data else None,
+        limit_up_locked=data["limit_up_locked"][sl] if "limit_up_locked" in data else None,
+        limit_down_locked=data["limit_down_locked"][sl] if "limit_down_locked" in data else None,
         **kwargs
     )
 
@@ -112,13 +114,13 @@ def main():
     p.add_argument("--train-ratio", type=float, default=0.8)
     p.add_argument("--max-assets", type=int, default=100,
                    help="最多训练100只候选股；按训练期成交额排序，避免5000维组合Actor失控")
-    p.add_argument("--episodes", type=int, default=50)
+    p.add_argument("--episodes", type=int, default=30)
     p.add_argument("--demo-episodes", type=int, default=10)
     p.add_argument("--pretrain-updates", type=int, default=50)
     p.add_argument("--updates-per-episode", type=int, default=3)
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--hidden-dim", type=int, default=512)
-    p.add_argument("--num-layers", type=int, default=6)
+    p.add_argument("--num-layers", type=int, default=2)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--price-mode", choices=["qfq","raw"], default="qfq",
                    help="qfq: 用 adj_factor 把价格还原为前复权序列（推荐）；raw: 原始不复权价")
@@ -163,7 +165,7 @@ def main():
     if not np.any(liquidity_score>0):
         raise ValueError("训练期成交额/成交量均无有效正数，拒绝按股票代码顺序伪造流动性候选池")
     selected = np.argsort(liquidity_score)[::-1][:min(a.max_assets, dataset_N)]
-    for key in ("features", "open", "high", "low", "close", "suspended", "volume", "amount"):
+    for key in ("features", "open", "high", "low", "close", "suspended", "limit_up_locked", "limit_down_locked", "volume", "amount", "adj_factor"):
         if key in data:
             data[key] = data[key][:, selected]
     data["symbols"] = np.asarray(data["symbols"])[selected]
@@ -215,7 +217,7 @@ def main():
         log_every=max(1, a.episodes // 5))
 
     train_seconds=time.time()-train_started
-    # Dropout must be off at inference, otherwise the 6-layer OOS run is stochastic.
+    # Dropout must be off during out-of-sample inference.
     agent.eval()
     # Chronological holdout: test actions and fills occur only after train_end.
     test_env = make_env(data, train_end - 1, T, episode_start=0,
