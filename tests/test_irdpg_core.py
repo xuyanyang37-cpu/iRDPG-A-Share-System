@@ -27,10 +27,15 @@ def test_irdpg_update_cpu_smoke():
     replay.add_episode(make_episode(),is_demo=True)
     replay.add_episode(make_episode(),is_demo=False)
     agent=IRDPGAgent(cfg,replay)
+    rnn_before=next(agent.rnn.parameters()).detach().clone()
+    actor_before=next(agent.actor.parameters()).detach().clone()
     metrics=agent.update(batch_size=2,sequence_length=5)
     assert metrics is not None
     assert np.isfinite(metrics["critic_loss"])
     assert np.isfinite(metrics["actor_loss"])
+    # One update must change both recurrent representation and policy weights.
+    assert not torch.equal(rnn_before,next(agent.rnn.parameters()).detach())
+    assert not torch.equal(actor_before,next(agent.actor.parameters()).detach())
 
 
 def make_window_episode(n=8, window=4, obs_dim=5, action_dim=2):
@@ -61,3 +66,21 @@ def test_reference_shared_rnn_agent_accepts_sequence_windows():
     assert metrics is not None
     assert np.isfinite(metrics["critic_loss"])
     assert np.isfinite(metrics["actor_loss"])
+
+def test_single_stock_projection_and_random_episode_window():
+    T,N,F=40,2,3
+    prices=np.full((T,N),10.0)
+    env=ASharePortfolioEnv(
+        features=np.zeros((T,N,F),dtype=np.float32),
+        open_price=prices,high_price=prices*1.01,low_price=prices*.99,close_price=prices,
+        initial_cash=100000,max_positions=1,max_weight=1.0,
+        commission_rate=0.0,min_commission=0.0,stamp_tax_rate=0.0,
+        transfer_fee_rate=0.0,slippage_rate=0.0,episode_start=0,
+        episode_end=39,episode_length=8,
+    )
+    obs=env.reset()
+    assert 0 <= env.index <= 31
+    assert env.episode_end == env.index + 8
+    projected=env._project(np.array([0.4,0.4,0.2],dtype=np.float32))
+    assert np.count_nonzero(projected[:-1] > 1e-8) <= 1
+    assert np.isclose(projected.sum(),1.0)
