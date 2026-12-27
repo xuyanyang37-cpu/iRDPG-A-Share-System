@@ -39,8 +39,8 @@ jobs:
       - name: Build deduplicated SSE50 + CSI300 + white-chip universe
         run: |
           python examples/build_ashare_universe.py \
-            --start "${{ inputs.start_date }}" \
-            --max-stocks "${{ inputs.max_stocks }}" \
+            --start "${{ inputs.start_date || '20200101' }}" \
+            --max-stocks "${{ inputs.max_stocks || '500' }}" \
             --data-dir data/multistock
       - name: Validate panel and unique symbols
         run: |
@@ -58,7 +58,7 @@ jobs:
         run: |
           python examples/train_ashare_irdpg.py \
             --data data/multistock/panel.npz \
-            --episodes "${{ inputs.episodes }}" \
+            --episodes "${{ inputs.episodes || '30' }}" \
             --demo-episodes 8 \
             --pretrain-updates 40 \
             --updates-per-episode 3 \
