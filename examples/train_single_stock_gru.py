@@ -47,7 +47,7 @@ def main():
   valid[t]=np.isfinite(x[t]).all(axis=-1)&np.isfinite(best)&(entry[t+1]>0)
  cut=int(T*.70);vc=int(T*.85)
  def inds(lo,hi):
-  ts,ns=np.where(valid & (np.arange(T)[:,None]>=max(L-1,lo)) & (np.arange(T)[:,None]<hi))
+  ts,ns=np.where(valid & (np.arange(T)[:,None]>=max(L-1,lo)) & (np.arange(T)[:,None]<hi-max(H)))
   return list(zip(ts.tolist(),ns.tolist()))
  tri,vali,tei=inds(L-1,cut),inds(cut,vc),inds(vc,T-max(H)-1)
  assert tri and vali and tei,(len(tri),len(vali),len(tei))
