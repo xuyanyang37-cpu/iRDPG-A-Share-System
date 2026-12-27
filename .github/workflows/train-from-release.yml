@@ -214,14 +214,16 @@ jobs:
             --data data/verified-release/panel.npz \
             --train-ratio 0.8 \
             --max-assets 100 \
-            --episodes 30 \
-            --demo-episodes 8 \
-            --pretrain-updates 40 \
-            --updates-per-episode 3 \
+            --episodes 60 \
+            --demo-episodes 12 \
+            --pretrain-updates 80 \
+            --updates-per-episode 6 \
             --batch-size 4 \
             --hidden-dim 512 \
             --num-layers 2 \
             --seed 42 \
+            --return-reward-weight 5.0 \
+            --drawdown-penalty 2.0 \
             --price-mode qfq \
             --output training-output/multistock/oos_report.json \
             2>&1 | tee training-output/multistock/train.log
