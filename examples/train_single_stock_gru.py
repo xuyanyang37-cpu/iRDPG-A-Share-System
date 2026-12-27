@@ -13,7 +13,7 @@ class Windows(Dataset):
   t,n=self.idx[i]
   return torch.from_numpy(self.x[t-self.L+1:t+1,n]),*(torch.as_tensor(y[t,n]) for y in self.ys)
 class SharedGRU(nn.Module):
- def __init__(self,f,h=256,l=4):
+ def __init__(self,f,h=512,l=4):
   super().__init__();self.gru=nn.GRU(f,h,l,batch_first=True,dropout=.15 if l>1 else 0)
   self.trunk=nn.Sequential(nn.LayerNorm(h),nn.Linear(h,128),nn.GELU(),nn.Dropout(.15))
   self.buy=nn.Linear(128,1);self.hold=nn.Linear(128,1);self.sell=nn.Linear(128,1)
@@ -25,7 +25,7 @@ def main():
  p=argparse.ArgumentParser()
  p.add_argument("--data",required=True);p.add_argument("--out",default="single-stock-output")
  p.add_argument("--epochs",type=int,default=18);p.add_argument("--seq-len",type=int,default=30)
- p.add_argument("--hidden",type=int,default=256);p.add_argument("--layers",type=int,default=4);p.add_argument("--seed",type=int,default=42)
+ p.add_argument("--hidden",type=int,default=512);p.add_argument("--layers",type=int,default=4);p.add_argument("--seed",type=int,default=42)
  a=p.parse_args();random.seed(a.seed);np.random.seed(a.seed);torch.manual_seed(a.seed)
  d=np.load(a.data,allow_pickle=True);need={"dates","symbols","features","open","close","adj_factor"}
  assert need.issubset(d.files),f"missing {need-set(d.files)}"

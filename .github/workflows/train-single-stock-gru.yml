@@ -42,7 +42,7 @@ jobs:
           PY
       - name: Train
         run: |
-          python examples/train_single_stock_gru.py --data data/release/panel.npz --out training-output/single-stock --epochs "${{ inputs.epochs || '18' }}" --seq-len 30 --layers 4 --hidden 256 --seed 42
+          python examples/train_single_stock_gru.py --data data/release/panel.npz --out training-output/single-stock --epochs "${{ inputs.epochs || '18' }}" --seq-len 30 --layers 4 --hidden 512 --seed 42
       - uses: actions/upload-artifact@v4
         with:
           name: iRDPG-single-stock-GRU291-v2
