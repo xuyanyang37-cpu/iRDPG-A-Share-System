@@ -145,8 +145,8 @@ class ASharePortfolioEnv:
                 - self.drawdown_penalty*max(0.0,-drawdown))
         self.index=next_day
         terminated=self.index>=self.episode_end
-        info={"equity":self.equity,"account_return":account_return,"dsr_reward":reward,
-              "drawdown":drawdown,"dsr_reward":dsr_reward,"risk_adjusted_reward":reward,"cash":self.cash,"shares":self.shares.copy(),
+        info={"equity":self.equity,"account_return":account_return,"dsr_reward":dsr_reward,
+              "drawdown":drawdown,"risk_adjusted_reward":reward,"cash":self.cash,"shares":self.shares.copy(),
               "target_weights":target.copy(),
               "sellable_shares":self.shares-self.locked_shares,
               "execution_day":self.index,**order_info}
