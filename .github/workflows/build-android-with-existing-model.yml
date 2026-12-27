@@ -1,0 +1,99 @@
+name: Build Android APK with pinned 6-layer iRDPG model
+
+on:
+  push:
+    branches:
+      - feature/all-stock-watchlist
+    paths:
+      - 'android-monitor/**'
+      - '.github/workflows/build-android-with-existing-model.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: gradle/actions/setup-gradle@v4
+
+      # Reuse the verified 6-layer/512-dimension model artifact; do not silently
+      # replace it with the small compile-only APK or an unverified model.
+      - name: Download pinned trained iRDPG model
+        uses: actions/download-artifact@v4
+        with:
+          name: iRDPG-002600-multiframe-trained
+          run-id: 52021996799
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: training-output/irdpg
+
+      - name: Verify pinned model architecture and file size
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          root = Path("training-output/irdpg")
+          manifest = json.loads((root / "model_manifest.json").read_text())
+          model = root / "irdpg_actor.onnx"
+          assert manifest["symbol"] == "002600", manifest
+          assert manifest["rnn_mode"] == "GRU", manifest
+          assert manifest["num_layers"] == 6, manifest
+          assert manifest["hidden_dim"] == 512, manifest
+          assert manifest["sequence_length"] == 15, manifest
+          assert manifest["obs_dim"] == 47, manifest
+          assert model.is_file() and model.stat().st_size == 35572564, model.stat().st_size
+          for name in ("normalization.json", "normalization.npz"):
+              assert (root / name).is_file(), name
+          print("Verified:", manifest["model_profile"], model.stat().st_size, "bytes")
+          PY
+
+      - name: Package pinned model into Android assets
+        run: |
+          mkdir -p android-monitor/app/src/main/assets/irdpg
+          cp training-output/irdpg/irdpg_actor.onnx android-monitor/app/src/main/assets/irdpg/
+          cp training-output/irdpg/normalization.npz android-monitor/app/src/main/assets/irdpg/
+          cp training-output/irdpg/normalization.json android-monitor/app/src/main/assets/irdpg/
+          cp training-output/irdpg/model_manifest.json android-monitor/app/src/main/assets/irdpg/
+
+      - name: Build Android APK
+        working-directory: android-monitor
+        run: gradle assembleDebug --no-daemon
+
+      - name: Verify APK contains the exact 6-layer ONNX model
+        run: |
+          python - <<'PY'
+          import zipfile
+          from pathlib import Path
+          apk = Path("android-monitor/app/build/outputs/apk/debug/app-debug.apk")
+          assert apk.is_file(), apk
+          with zipfile.ZipFile(apk) as z:
+              names = set(z.namelist())
+              required = (
+                  "assets/irdpg/irdpg_actor.onnx",
+                  "assets/irdpg/normalization.json",
+                  "assets/irdpg/model_manifest.json",
+              )
+              for name in required:
+                  assert name in names, f"Missing APK asset: {name}"
+              size = z.getinfo("assets/irdpg/irdpg_actor.onnx").file_size
+              assert size == 35572564, size
+              print("APK:", apk.stat().st_size, "bytes; embedded ONNX:", size, "bytes")
+          PY
+
+      - name: Upload verified model APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: iRDPG-cross-stock-6layer-model-apk
+          path: android-monitor/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
