@@ -35,11 +35,21 @@ public class StockDbHelper extends SQLiteOpenHelper {
         try { return c.moveToFirst(); } finally { c.close(); }
     }
     public ArrayList<Stock> getWatchStocks() {
+        return getWatchStocks(Integer.MAX_VALUE,0);
+    }
+    /** 分页读取自选股，避免5000只股票全部创建界面控件。 */
+    public ArrayList<Stock> getWatchStocks(int limit,int offset) {
         ArrayList<Stock> result=new ArrayList<Stock>();
-        Cursor c=getReadableDatabase().rawQuery("SELECT code,name FROM watchlist ORDER BY added_at DESC",null);
+        Cursor c=getReadableDatabase().rawQuery(
+                "SELECT code,name FROM watchlist ORDER BY added_at DESC LIMIT ? OFFSET ?",
+                new String[]{String.valueOf(Math.max(1,limit)),String.valueOf(Math.max(0,offset))});
         try { while(c.moveToNext()) result.add(new Stock(c.getString(0),c.getString(1))); }
         finally { c.close(); }
         return result;
+    }
+    public long watchCount() {
+        Cursor c=getReadableDatabase().rawQuery("SELECT COUNT(*) FROM watchlist",null);
+        try { return c.moveToFirst()?c.getLong(0):0; } finally { c.close(); }
     }
     public long count() {
         Cursor c=getReadableDatabase().rawQuery("SELECT COUNT(*) FROM quote_history",null);
