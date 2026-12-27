@@ -1,59 +1,49 @@
 package com.irdpg.stock;
 
 import android.content.Context;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 
-/** 使用本地 ONNX Runtime 执行已训练的 iRDPG Actor；不再调用旧三分类器。 */
+/** 本地多股票iRDPG Actor封装；不把单只股票行情伪装成组合模型输入。 */
 public class LocalModel implements AutoCloseable {
     private final IRDPGOnnxModel model=new IRDPGOnnxModel();
-    private final EastmoneyMinuteClient dataClient=new EastmoneyMinuteClient();
-    private final MinuteFeatureBuilder featureBuilder=new MinuteFeatureBuilder();
-    private long lastInferenceBar=-1L;
-    private String cachedPrediction="模型等待行情";
 
-    public void load(Context context) throws Exception {
-        model.load(context);
+    public void load(Context context) throws Exception { model.load(context); }
+    public String getStatus() { return model.getStatus(); }
+
+    /** 旧的单股页面没有100只股票的同步特征面板，因此明确不生成单股伪信号。 */
+    public String predict(Stock stock) {
+        if(stock==null) return "等待行情";
+        return "多股票模型已加载；单股信号暂不输出。需先接入模型指定的"+
+                model.getAssetCount()+"只候选股完整特征与账户状态，避免错误套用。";
     }
 
-    public String getStatus() {
-        return model.getStatus();
-    }
-
-    public synchronized String predict(Stock stock) {
-        if(stock==null) return "模型等待有效行情";
-        if(!"002600".equals(stock.code))
-            return "iRDPG模型当前使用002600训练；该股票仅显示行情，不套用未验证模型";
+    /** 输入完整组合观测；返回每只股票及现金的Actor原始目标权重。 */
+    public synchronized String predictPortfolio(float[] observation) {
         try {
-            int[] periods={5,15,30,60};
-            Map<Integer,List<MinuteBar>> frames=new HashMap<Integer,List<MinuteBar>>();
-            frames.put(1,new ArrayList<MinuteBar>()); // 免费训练基线没有1分钟样本，保持mask=0
-            for(int p:periods) frames.put(p,dataClient.fetch(stock.code,p));
-            MinuteFeatureBuilder.Result built=featureBuilder.build(frames,model.getMean(),model.getScale());
-            if(built.latestBarCloseTime==lastInferenceBar) return cachedPrediction;
-
-            float[] action=model.infer(built.observation);
-            lastInferenceBar=built.latestBarCloseTime;
-            double stockWeight=action[0];
-            double cashWeight=action[1];
-            String stance=stockWeight>=0.65?"偏多观察":(stockWeight<=0.35?"空仓倾向":"中性观察");
-            // 第一行保留 Actor 的原始 Softmax 动作权重；第二行仅是便于阅读的中文解释，不覆盖模型输出。
-            cachedPrediction="iRDPG Actor原始输出：股票="+
-                    String.format(Locale.US,"%.4f",stockWeight)+"，现金="+
-                    String.format(Locale.US,"%.4f",cashWeight)+"\n"+
-                    "仓位解释："+stance+"（股票 "+
-                    String.format(Locale.US,"%.1f",stockWeight*100)+"%，现金 "+
-                    String.format(Locale.US,"%.1f",cashWeight*100)+"%）";
-            return cachedPrediction;
+            float[] weights=model.infer(observation);
+            String[] symbols=model.getSymbols();
+            int[] order=new int[symbols.length];
+            for(int i=0;i<order.length;i++) order[i]=i;
+            for(int i=0;i<order.length;i++) {
+                for(int j=i+1;j<order.length;j++) {
+                    if(weights[order[j]]>weights[order[i]]) {
+                        int t=order[i]; order[i]=order[j]; order[j]=t;
+                    }
+                }
+            }
+            StringBuilder text=new StringBuilder("iRDPG组合Actor原始目标权重：\n");
+            int count=Math.min(10,order.length);
+            for(int i=0;i<count;i++) {
+                int k=order[i];
+                text.append(symbols[k]).append("  ")
+                    .append(String.format(Locale.US,"%.2f%%",weights[k]*100.0f)).append("\n");
+            }
+            text.append("现金  ").append(String.format(Locale.US,"%.2f%%",weights[weights.length-1]*100.0f));
+            return text.toString();
         } catch(Exception e) {
-            return "iRDPG行情/推理暂不可用："+e.getMessage();
+            return "iRDPG组合推理暂不可用："+e.getMessage();
         }
     }
 
-    @Override public void close() {
-        model.close();
-    }
+    @Override public void close() { model.close(); }
 }
