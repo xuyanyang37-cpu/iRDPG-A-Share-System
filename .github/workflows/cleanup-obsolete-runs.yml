@@ -1,0 +1,39 @@
+name: Cancel obsolete iRDPG collection and accidental APK runs
+
+on:
+  push:
+    branches:
+      - train/release-data-v1-gru2-main
+    paths:
+      - ".github/workflows/cleanup-obsolete-runs.yml"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cancel obsolete runs that cannot contribute to the corrected data-v1 training
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set +e
+          for run_id in \
+            52109556874 \
+            52109496954 \
+            52109463223 \
+            52109457806 \
+            52109282191 \
+            52119856635 \
+            52120479732
+          do
+            echo "Cancelling obsolete run $run_id"
+            gh run cancel "$run_id" --repo "$GITHUB_REPOSITORY"
+            status=$?
+            echo "cancel command exit=$status for $run_id"
+          done
+          exit 0

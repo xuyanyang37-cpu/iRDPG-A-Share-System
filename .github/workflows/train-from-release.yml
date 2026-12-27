@@ -1,0 +1,262 @@
+name: Reuse verified data-v1 and train 2-layer iRDPG
+# Reward ablation stage 1: keep the 2-layer GRU baseline; penalize incremental drawdown only.
+
+on:
+  push:
+    branches:
+      - train/release-data-v1-gru2-main
+    paths:
+      - ".github/workflows/train-from-release.yml"
+      - "examples/train_ashare_irdpg.py"
+      - "examples/build_ashare_universe.py"
+      - "src/irdpg/env/ashare_portfolio_env.py"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: irdpg-release-data-v1-gru2
+  cancel-in-progress: true
+
+jobs:
+  rebuild-and-train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout the exact training commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install data and CPU training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy pandas pyyaml pytest requests
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Download the existing verified data-v1 Release (no re-collection)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p data/multistock
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/data-v1"
+          for name in panel.npz universe_manifest.json daily_long.csv; do
+            curl --fail --location --retry 5 --retry-all-errors "$BASE/$name" -o "data/multistock/$name"
+          done
+          echo "Reusing the already-published data-v1 dataset; no market-data collection performed." | tee data-build.log
+
+      - name: Validate rebuilt data before publishing the Release
+        run: |
+          python - <<'PY'
+          import json
+          import numpy as np
+          import pandas as pd
+          from pathlib import Path
+          root=Path("data/multistock")
+          manifest=json.loads((root/"universe_manifest.json").read_text(encoding="utf-8"))
+          d=np.load(root/"panel.npz",allow_pickle=False)
+          required={"dates","symbols","features","open","high","low","close","volume","amount",
+                    "suspended","adj_factor","limit_up_locked","limit_down_locked"}
+          missing=required.difference(d.files)
+          assert not missing, f"rebuilt panel missing arrays: {sorted(missing)}"
+          dates=list(map(str,d["dates"])); symbols=list(map(str,d["symbols"]))
+          T,N,F=d["features"].shape
+          assert N==291 and len(set(symbols))==N, f"expected 291 unique stocks, got {N}"
+          assert dates==sorted(dates) and len(set(dates))==T
+          assert dates[0]=="2020-01-02" and dates[-1]=="2026-12-25", (dates[0],dates[-1])
+          assert F==8 and T>=1600
+          for key in ("open","high","low","close","volume","amount","adj_factor",
+                      "suspended","limit_up_locked","limit_down_locked"):
+              assert d[key].shape==(T,N), f"bad {key} shape"
+          assert np.isfinite(d["features"]).all()
+          factor=np.asarray(d["adj_factor"],dtype=np.float64)
+          tradable=~np.asarray(d["suspended"],dtype=bool)
+          assert np.isfinite(factor).all() and (factor[tradable]>0).all()
+          assert np.count_nonzero(np.abs(factor[tradable]-1.0)>1e-8)>0, "QFQ factors are all 1.0; refusing raw-only panel"
+          assert int(manifest["symbol_count"])==N==int(manifest["unique_symbol_count"])
+          assert "qfq" in manifest["adjust_policy"].lower()
+          long=pd.read_csv(root/"daily_long.csv",nrows=1)
+          assert "adj_factor" in long.columns, f"daily_long missing adj_factor: {list(long.columns)}"
+          print(f"Validated {N} unique stocks x {T} sessions x {F} features; {dates[0]} to {dates[-1]}")
+          print(f"QFQ non-1 factors on tradable rows: {np.count_nonzero(np.abs(factor[tradable]-1.0)>1e-8)}")
+          print(f"Limit locks: up={int(d['limit_up_locked'].sum())}, down={int(d['limit_down_locked'].sum())}")
+          print("WARNING: current index constituents are backfilled to 2020; survivorship/look-ahead bias remains.")
+          PY
+
+      - name: Compile and run repository tests
+        run: |
+          python -m compileall -q src examples tests
+          pytest -q
+
+      - name: Generate SHA-256 manifest and updated Release notes
+        run: |
+          python - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          root=Path("data/multistock")
+          names=("panel.npz","universe_manifest.json","daily_long.csv")
+          hashes={}
+          for name in names:
+              h=hashlib.sha256()
+              with (root/name).open("rb") as f:
+                  for chunk in iter(lambda:f.read(1<<20),b""): h.update(chunk)
+              hashes[name]=h.hexdigest()
+          (root/"SHA256SUMS").write_text("".join(f"{hashes[n]}  {n}\n" for n in names),encoding="utf-8")
+          m=json.loads((root/"universe_manifest.json").read_text(encoding="utf-8"))
+          notes=f"""## iRDPG A-share data-v1 (rebuilt with QFQ and limit-lock arrays)
+
+          - Universe: SSE50 union CSI300, deduplicated ({m['symbol_count']} symbols).
+          - Date range: {m['actual_panel_date_start']} to {m['actual_panel_date_end']}.
+          - Frequency: daily OHLCV; 8 causal features.
+          - Adjustment: {m['adjust_policy']}.
+          - Limit locks: {m['limit_lock_rule']}.
+          - Universe timing: {m['universe_asof']}.
+
+          SHA-256:
+          panel.npz: {hashes['panel.npz']}
+          universe_manifest.json: {hashes['universe_manifest.json']}
+          daily_long.csv: {hashes['daily_long.csv']}
+
+          Known limitation: current SSE50/CSI300 constituents are backfilled to 2020. Survivorship and look-ahead bias remain; OOS results must disclose this. Research only, not a live-trading guarantee.
+          """
+          (root/"release_notes.md").write_text(notes,encoding="utf-8")
+          print(json.dumps(hashes,indent=2))
+          PY
+
+      - name: Verify downloaded data-v1 bytes against SHA-256 manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p data/verified-release
+          cp data/multistock/panel.npz data/verified-release/
+          cp data/multistock/universe_manifest.json data/verified-release/
+          cp data/multistock/daily_long.csv data/verified-release/
+          cp data/multistock/SHA256SUMS data/verified-release/
+          (cd data/verified-release && sha256sum --check SHA256SUMS)
+
+      - name: Inspect and validate the published Release schema
+        run: |
+          python - <<'PY'
+          import json, numpy as np, pandas as pd
+          from pathlib import Path
+          root=Path("data/verified-release")
+          m=json.loads((root/"universe_manifest.json").read_text(encoding="utf-8"))
+          d=np.load(root/"panel.npz",allow_pickle=False)
+          required={"adj_factor","limit_up_locked","limit_down_locked","suspended"}
+          assert required.issubset(d.files), f"Release panel missing {required.difference(d.files)}"
+          long=pd.read_csv(root/"daily_long.csv",nrows=1)
+          assert "adj_factor" in long.columns
+          assert int(m["symbol_count"])==len(d["symbols"])==291
+          print("Published Release schema OK:",list(d.files))
+          PY
+
+      - name: Record immutable run provenance
+        run: |
+          mkdir -p training-output/multistock
+          python - <<'PY'
+          import json, os, hashlib
+          from pathlib import Path
+          root=Path("data/verified-release")
+          hashes={}
+          for name in ("panel.npz","universe_manifest.json","daily_long.csv"):
+              h=hashlib.sha256()
+              with (root/name).open("rb") as f:
+                  for chunk in iter(lambda:f.read(1<<20),b""): h.update(chunk)
+              hashes[name]=h.hexdigest()
+          meta={
+            "dataset_release":"data-v1",
+            "dataset_hashes_sha256":hashes,
+            "git_commit":os.environ["GITHUB_SHA"],
+            "workflow_run_id":os.environ["GITHUB_RUN_ID"],
+            "workflow_attempt":os.environ["GITHUB_RUN_ATTEMPT"],
+            "requested_model":{"architecture":"GRU","num_layers":2,"hidden_dim":512},
+            "training":{"episodes":60,"train_ratio":0.8,"demo_episodes":12,
+                        "pretrain_updates":80,"updates_per_episode":6,"batch_size":4,
+                        "seed":42,"max_assets":100,
+                        "return_reward_weight":5.0,"drawdown_penalty":2.0},
+            "warning":"Current SSE50/CSI300 constituents are backfilled historically; survivorship/look-ahead bias is present."
+          }
+          Path("training-output/multistock/run_metadata.json").write_text(
+              json.dumps(meta,ensure_ascii=False,indent=2),encoding="utf-8")
+          PY
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+
+      - name: Train two-layer iRDPG and evaluate chronological holdout
+        shell: bash
+        run: |
+          set -euo pipefail
+          python examples/train_ashare_irdpg.py \
+            --data data/verified-release/panel.npz \
+            --train-ratio 0.8 \
+            --max-assets 100 \
+            --episodes 60 \
+            --demo-episodes 12 \
+            --pretrain-updates 80 \
+            --updates-per-episode 6 \
+            --batch-size 4 \
+            --hidden-dim 512 \
+            --num-layers 2 \
+            --seed 42 \
+            --return-reward-weight 5.0 \
+            --drawdown-penalty 2.0 \
+            --price-mode qfq \
+            --output training-output/multistock/oos_report.json \
+            2>&1 | tee training-output/multistock/train.log
+
+      - name: Validate checkpoint and out-of-sample report
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          root=Path("training-output/multistock")
+          report=json.loads((root/"oos_report.json").read_text(encoding="utf-8"))
+          meta=json.loads((root/"run_metadata.json").read_text(encoding="utf-8"))
+          assert (root/"irdpg_multistock_checkpoint.pt").is_file()
+          assert (root/"feature_normalization.npz").is_file()
+          assert report["dataset_symbol_count"] == 291
+          assert report["unique_symbol_count"] == report["symbol_count"]
+          assert report["symbol_count"] <= 100
+          assert report["hidden_dim"] == 512 and report["num_layers"] == 2
+          assert report["episodes"] == 60
+          assert report["risk_reward"]["return_reward_weight"] == 5.0
+          assert report["risk_reward"]["drawdown_penalty"] == 2.0
+          assert report["train_end"] < report["test_start"] <= report["test_end"]
+          assert report["oos_dates"] >= 20
+          assert "total_return" in report["iRDPG"]
+          assert "total_return" in report["equal_weight_rebalanced"]
+          assert report["normalization_fit"] == "training dates only"
+          assert report["provenance"]["data_sha256"] == meta["dataset_hashes_sha256"]["panel.npz"]
+          print(json.dumps({
+            "dataset_release":meta["dataset_release"],
+            "dataset_stocks":report["dataset_symbol_count"],
+            "actor_stocks":report["symbol_count"],
+            "train_start":report["train_start"],"train_end":report["train_end"],
+            "test_start":report["test_start"],"test_end":report["test_end"],
+            "architecture":{"GRU_layers":report["num_layers"],"hidden_dim":report["hidden_dim"]},
+            "episodes":report["episodes"],"iRDPG":report["iRDPG"],
+            "equal_weight_rebalanced":report["equal_weight_rebalanced"],
+            "provenance":report["provenance"]
+          },ensure_ascii=False,indent=2))
+          PY
+
+      - name: Upload checkpoint, OOS report, logs and data provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: irdpg-data-v1-gru2-${{ github.run_number }}
+          path: |
+            training-output/multistock/
+            data/multistock/SHA256SUMS
+            data-build.log
+          if-no-files-found: warn
+          retention-days: 90
