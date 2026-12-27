@@ -89,7 +89,12 @@ jobs:
                       "suspended","limit_up_locked","limit_down_locked"):
               assert data[key].shape == (T,N), f"bad shape for {key}: {data[key].shape}"
           assert np.isfinite(data["features"]).all(), "non-finite feature values"
-          assert np.isfinite(data["adj_factor"]).all() and (data["adj_factor"] > 0).all()
+          # Pre-listing rows are intentionally zero-filled and marked suspended;
+          # require positive factors only where the panel says a stock is tradable.
+          tradable = ~np.asarray(data["suspended"], dtype=bool)
+          factors = np.asarray(data["adj_factor"], dtype=np.float64)
+          assert np.isfinite(factors).all(), "non-finite adjustment factors"
+          assert (factors[tradable] > 0).all(), "non-positive adjustment factor on a tradable row"
           assert int(manifest["symbol_count"]) == N
           assert int(manifest["unique_symbol_count"]) == N
           assert dates[0] == "2020-01-02" and dates[-1] == "2026-12-25"
