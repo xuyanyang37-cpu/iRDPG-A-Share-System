@@ -231,12 +231,12 @@ def main():
     # Dropout must be off during out-of-sample inference.
     agent.eval()
     # Chronological holdout: test actions and fills occur only after train_end.
-    test_env = make_env(data, train_end - 1, T, episode_start=0,
-                        episode_end=T - train_end,
+    test_env = make_env(data, train_end - 1, test_end, episode_start=0,
+                        episode_end=test_end - train_end,
                         max_positions=max_positions, max_weight=max_weight)
     equity, actions, execution = evaluate(agent, test_env)
-    baseline_env = make_env(data, train_end - 1, T, episode_start=0,
-                            episode_end=T - train_end,
+    baseline_env = make_env(data, train_end - 1, test_end, episode_start=0,
+                            episode_end=test_end - train_end,
                             max_positions=N, max_weight=1.0 / N)
     baseline = equal_weight_curve(baseline_env)
     execution_metrics = {
