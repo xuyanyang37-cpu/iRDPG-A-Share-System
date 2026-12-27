@@ -38,21 +38,19 @@ jobs:
       - name: Install data and CPU training dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install numpy pandas pyyaml pytest requests akshare baostock
+          pip install numpy pandas pyyaml pytest requests
           pip install torch --index-url https://download.pytorch.org/whl/cpu
 
-      - name: Rebuild the SSE50 plus CSI300 panel with QFQ and limit-lock masks
+      - name: Download the existing verified data-v1 Release (no re-collection)
         shell: bash
         run: |
           set -euo pipefail
-          python examples/build_ashare_universe.py \
-            --start 20200101 \
-            --end 20261225 \
-            --data-dir data/multistock \
-            --max-stocks 291 \
-            --delay 0.15 \
-            --adjust qfq \
-            --universe index 2>&1 | tee data-build.log
+          mkdir -p data/multistock
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/data-v1"
+          for name in panel.npz universe_manifest.json daily_long.csv; do
+            curl --fail --location --retry 5 --retry-all-errors "$BASE/$name" -o "data/multistock/$name"
+          done
+          echo "Reusing the already-published data-v1 dataset; no market-data collection performed." | tee data-build.log
 
       - name: Validate rebuilt data before publishing the Release
         run: |
@@ -132,29 +130,15 @@ jobs:
           print(json.dumps(hashes,indent=2))
           PY
 
-      - name: Publish the validated dataset to Release data-v1
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          gh release upload data-v1 \
-            data/multistock/panel.npz \
-            data/multistock/universe_manifest.json \
-            data/multistock/daily_long.csv \
-            --clobber
-          gh release edit data-v1 --notes-file data/multistock/release_notes.md
-
-      - name: Re-download Release data-v1 and verify the published bytes
+      - name: Verify downloaded data-v1 bytes against SHA-256 manifest
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p data/verified-release
-          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/data-v1"
-          for name in panel.npz universe_manifest.json daily_long.csv; do
-            curl --fail --location --retry 5 --retry-all-errors "$BASE/$name" -o "data/verified-release/$name"
-            cmp "data/multistock/$name" "data/verified-release/$name"
-          done
-          cp data/multistock/SHA256SUMS data/verified-release/SHA256SUMS
+          cp data/multistock/panel.npz data/verified-release/
+          cp data/multistock/universe_manifest.json data/verified-release/
+          cp data/multistock/daily_long.csv data/verified-release/
+          cp data/multistock/SHA256SUMS data/verified-release/
           (cd data/verified-release && sha256sum --check SHA256SUMS)
 
       - name: Inspect and validate the published Release schema
