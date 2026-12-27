@@ -4,7 +4,7 @@ name: 4-layer GRU multi-seed walk-forward iRDPG
 on:
   push:
     branches:
-      - train/release-data-v1-gru2-main
+      - experiment/gru4-executed-metrics-walkforward
     paths:
       - ".github/workflows/train-from-release.yml"
       - "examples/train_ashare_irdpg.py"
