@@ -11,7 +11,7 @@ import json
 import numpy as np
 import pandas as pd
 from src.irdpg.env.ashare_portfolio_env import ASharePortfolioEnv
-from src.irdpg.experts.dual_thrust import build_dual_thrust_expert_weights,hindsight_portfolio_targets
+from src.irdpg.experts.dual_thrust import build_dual_thrust_expert_weights
 from src.irdpg.rl.irdpg_agent import IRDPGAgent,IRDPGConfig
 from src.irdpg.rl.irdpg_trainer import train_irdpg,indexed_weight_policy
 from src.irdpg.evaluation.walk_forward import performance_metrics
@@ -80,9 +80,12 @@ def main():
     parser.add_argument("--episodes",type=int,default=100)
     parser.add_argument("--demo-episodes",type=int,default=20)
     parser.add_argument("--pretrain-updates",type=int,default=200)
-    parser.add_argument("--output",default="ashare_irdpg_oos.json")
+    parser.add_argument("--output",default="training-output/multistock/oos_report.json")
+    parser.add_argument("--hidden-dim",type=int,default=512)
+    parser.add_argument("--num-layers",type=int,default=6)
+    parser.add_argument("--seed",type=int,default=42)
     args=parser.parse_args()
-    raw=np.load(args.data,allow_pickle=True)
+    import torch, random\n    random.seed(args.seed); np.random.seed(args.seed); torch.manual_seed(args.seed)\n    raw=np.load(args.data,allow_pickle=True)
     data={k:raw[k] for k in raw.files}
     T,N,F=data["features"].shape
     if N>100:
@@ -91,7 +94,7 @@ def main():
     if train_end<30 or T-train_end<3: raise ValueError("数据太短，无法训练与样本外测试")
     asset_max_weight = 1.0 if N == 1 else min(0.15, 1.0 / min(10, N))
     asset_max_positions = 1 if N == 1 else min(10, N)
-    train_env=make_env(data,0,train_end,episode_start=0,episode_end=train_end-1,
+    # Fit feature normalization on train dates only; reuse unchanged on OOS dates.\n    train_features=np.asarray(data["features"][:train_end],dtype=np.float32)\n    mean=train_features.reshape(-1,F).mean(axis=0)\n    scale=train_features.reshape(-1,F).std(axis=0); scale[scale<1e-6]=1.0\n    data["features"]=np.clip((np.asarray(data["features"],dtype=np.float32)-mean)/scale,-10,10).astype(np.float32)\n    train_env=make_env(data,0,train_end,episode_start=0,episode_end=train_end-1,
                        max_positions=asset_max_positions,max_weight=asset_max_weight)
     demo_weights=build_dual_thrust_weights(data,train_end)
     bc_weights=hindsight_portfolio_targets(data["high"][:train_end],
@@ -99,9 +102,9 @@ def main():
         max_positions=asset_max_positions,
         max_weight=asset_max_weight)
     demo_policy=indexed_weight_policy(train_env,demo_weights)
-    bc_policy=indexed_weight_policy(train_env,bc_weights)
+    bc_policy=demo_policy
     obs_dim=train_env.reset().shape[0]
-    cfg=IRDPGConfig(obs_dim=obs_dim,action_dim=N+1,hidden_dim=128,num_layers=1,
+    cfg=IRDPGConfig(obs_dim=obs_dim,action_dim=N+1,hidden_dim=args.hidden_dim,num_layers=args.num_layers,
                     device="cuda" if __import__("torch").cuda.is_available() else "cpu")
     agent=IRDPGAgent(cfg)
     train_irdpg(agent,train_env,episodes=args.episodes,expert_policy=demo_policy,
@@ -112,16 +115,16 @@ def main():
     # after that point belong strictly to the held-out test period.
     test_env=make_env(data,train_end-1,T,episode_start=0,episode_end=T-train_end,
                       max_positions=asset_max_positions,max_weight=asset_max_weight)
-    agent_equity=evaluate_policy(agent,test_env)
+    agent_equity=evaluate_policy(agent,test_env)\n    # Record action dispersion on held-out observations to detect near-constant allocations.\n    obs=test_env.reset(); actions=[]; agent.reset_noise()\n    while True:\n        act=agent.act(obs,explore=False); actions.append(act.copy())\n        obs,_,term,trunc,_=test_env.step(act)\n        if term or trunc: break\n    action_matrix=np.asarray(actions,dtype=np.float64)
     baseline_env=make_env(data,train_end-1,T,episode_start=0,episode_end=T-train_end,
                           max_positions=N,max_weight=1.0/N)
     baseline_equity=evaluate_equal_weight(baseline_env)
-    report={"train_end":str(pd.to_datetime(data["dates"][train_end-1])),
+    report={"algorithm":"iRDPG multi-asset portfolio research", "symbols":list(map(str,data["symbols"])),\n            "symbol_count":N,"feature_count":F,"hidden_dim":cfg.hidden_dim,"num_layers":cfg.num_layers,\n            "train_dates":train_end,"oos_dates":T-train_end,\n            "oos_action_mean":action_matrix.mean(axis=0).tolist(),\n            "oos_stock_weight_std_mean":float(action_matrix[:,:-1].std(axis=0).mean()),\n            "oos_stock_weight_min":float(action_matrix[:,:-1].min()),\n            "oos_stock_weight_max":float(action_matrix[:,:-1].max()),\n            "train_feature_mean":mean.tolist(),"train_feature_scale":scale.tolist(),\n            "train_end":str(pd.to_datetime(data["dates"][train_end-1])),
             "test_start":str(pd.to_datetime(data["dates"][train_end])),
             "test_end":str(pd.to_datetime(data["dates"][-1])),
             "iRDPG":performance_metrics(agent_equity),
             "equal_weight_rebalanced":performance_metrics(baseline_equity),
-            "note":"Single chronological holdout. Use walk-forward folds and multiple seeds before drawing conclusions."}
+            "note":"Single chronological holdout; causal Dual-Thrust demonstrations only. This N+1 portfolio actor is universe-size-specific and is not the existing 2-action Android per-stock ONNX model. Use multiple seeds and walk-forward folds before drawing conclusions."}\n    out=Path(args.output); out.parent.mkdir(parents=True,exist_ok=True)\n    np.savez_compressed(out.parent/"feature_normalization.npz",mean=mean,scale=scale)\n    agent.save(out.parent/"irdpg_multistock_checkpoint.pt")
     with open(args.output,"w",encoding="utf-8") as f: json.dump(report,f,ensure_ascii=False,indent=2)
     print(json.dumps(report,ensure_ascii=False,indent=2))
 
