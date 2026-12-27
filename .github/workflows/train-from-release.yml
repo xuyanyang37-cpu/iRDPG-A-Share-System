@@ -8,6 +8,7 @@ on:
       - ".github/workflows/train-from-release.yml"
       - "examples/train_ashare_irdpg.py"
       - "examples/build_ashare_universe.py"
+      - "src/irdpg/env/ashare_portfolio_env.py"
   workflow_dispatch:
 
 permissions:
@@ -191,9 +192,10 @@ jobs:
             "workflow_run_id":os.environ["GITHUB_RUN_ID"],
             "workflow_attempt":os.environ["GITHUB_RUN_ATTEMPT"],
             "requested_model":{"architecture":"GRU","num_layers":2,"hidden_dim":512},
-            "training":{"episodes":30,"train_ratio":0.8,"demo_episodes":8,
-                        "pretrain_updates":40,"updates_per_episode":3,"batch_size":4,
-                        "seed":42,"max_assets":100},
+            "training":{"episodes":60,"train_ratio":0.8,"demo_episodes":12,
+                        "pretrain_updates":80,"updates_per_episode":6,"batch_size":4,
+                        "seed":42,"max_assets":100,
+                        "return_reward_weight":5.0,"drawdown_penalty":2.0},
             "warning":"Current SSE50/CSI300 constituents are backfilled historically; survivorship/look-ahead bias is present."
           }
           Path("training-output/multistock/run_metadata.json").write_text(
@@ -238,7 +240,9 @@ jobs:
           assert report["unique_symbol_count"] == report["symbol_count"]
           assert report["symbol_count"] <= 100
           assert report["hidden_dim"] == 512 and report["num_layers"] == 2
-          assert report["episodes"] == 30
+          assert report["episodes"] == 60
+          assert report["risk_reward"]["return_reward_weight"] == 5.0
+          assert report["risk_reward"]["drawdown_penalty"] == 2.0
           assert report["train_end"] < report["test_start"] <= report["test_end"]
           assert report["oos_dates"] >= 20
           assert "total_return" in report["iRDPG"]
