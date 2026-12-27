@@ -28,7 +28,8 @@ jobs:
             52109463223 \
             52109457806 \
             52109282191 \
-            52119856635
+            52119856635 \
+            52120479732
           do
             echo "Cancelling obsolete run $run_id"
             gh run cancel "$run_id" --repo "$GITHUB_REPOSITORY"
