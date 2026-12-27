@@ -94,6 +94,8 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--data", required=True)
     p.add_argument("--train-ratio", type=float, default=0.8)
+    p.add_argument("--max-assets", type=int, default=100,
+                   help="最多训练100只候选股；按训练期成交额排序，避免5000维组合Actor失控")
     p.add_argument("--episodes", type=int, default=50)
     p.add_argument("--demo-episodes", type=int, default=10)
     p.add_argument("--pretrain-updates", type=int, default=50)
@@ -110,14 +112,36 @@ def main():
     torch.manual_seed(a.seed)
     raw = np.load(a.data, allow_pickle=True)
     data = {k: raw[k] for k in raw.files}
-    T, N, F = data["features"].shape
-    if N < 10:
-        raise ValueError(f"有效股票只有 {N} 只，至少需要10只")
-    if len(set(map(str, data["symbols"]))) != N:
+    T, dataset_N, F = data["features"].shape
+    if dataset_N < 10:
+        raise ValueError(f"有效股票只有 {dataset_N} 只，至少需要10只")
+    if len(set(map(str, data["symbols"]))) != dataset_N:
         raise ValueError("股票池存在重复代码，拒绝训练")
     train_end = int(T * a.train_ratio)
     if train_end < 60 or T - train_end < 20:
         raise ValueError("训练/样本外数据不足；至少需要60个训练日和20个测试日")
+    if a.max_assets < 10:
+        raise ValueError("--max-assets 至少为10")
+    # 组合 Actor 输出 N+1 个动作；全市场数据先保留在数据集，再只用训练区成交额
+    # 选出流动性最高的候选股，避免用未来测试期信息筛股，也避免5000维动作空间。
+    if "amount" in data:
+        liquidity_source = np.asarray(data["amount"][:train_end], dtype=np.float64)
+    elif "volume" in data:
+        liquidity_source = np.asarray(data["volume"][:train_end], dtype=np.float64)
+    else:
+        liquidity_source = np.asarray(data["features"][:train_end, :, 6], dtype=np.float64)
+    if "suspended" in data:
+        liquidity_source = np.where(data["suspended"][:train_end], np.nan, liquidity_source)
+    liquidity_score = np.nanmean(liquidity_source, axis=0)
+    liquidity_score = np.nan_to_num(liquidity_score, nan=0.0, posinf=0.0, neginf=0.0)
+    selected = np.argsort(liquidity_score)[::-1][:min(a.max_assets, dataset_N)]
+    for key in ("features", "open", "high", "low", "close", "suspended", "volume", "amount"):
+        if key in data:
+            data[key] = data[key][:, selected]
+    data["symbols"] = np.asarray(data["symbols"])[selected]
+    N = len(selected)
+    if N < 10:
+        raise ValueError(f"流动性筛选后只有 {N} 只股票，至少需要10只")
 
     # Fit normalization on training dates only; no future-statistic leakage.
     train_x = np.asarray(data["features"][:train_end], dtype=np.float32)
@@ -165,6 +189,8 @@ def main():
     report = {
         "algorithm": "iRDPG multi-asset portfolio research",
         "symbols": list(map(str, data["symbols"])), "symbol_count": N,
+        "dataset_symbol_count": int(dataset_N),
+        "candidate_selection": {"method":"highest mean daily traded amount within training dates only" if "amount" in raw.files else "highest mean daily volume within training dates only", "max_assets":int(a.max_assets), "selected_mean_liquidity_score":liquidity_score[selected].tolist()},
         "unique_symbol_count": len(set(map(str, data["symbols"]))),
         "feature_count": F, "hidden_dim": cfg.hidden_dim,
         "num_layers": cfg.num_layers, "episodes": a.episodes,
