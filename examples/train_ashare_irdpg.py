@@ -61,9 +61,7 @@ def build_expert(data, train_end, max_positions, max_weight):
                          "low": data["low"][t, j], "close": data["close"][t, j]})
     frame = pd.DataFrame(rows)
     dates_out, ordered, weights = build_dual_thrust_expert_weights(
-        frame, lookback=20, max_positions=max_positions, max_weight=max_weight,
-                         return_reward_weight=a.return_reward_weight,
-                         drawdown_penalty=a.drawdown_penalty)
+        frame, lookback=20, max_positions=max_positions, max_weight=max_weight)
     result = np.zeros((train_end, len(symbols) + 1), dtype=np.float32)
     result[:, -1] = 1.0
     date_index = {pd.Timestamp(d): i for i, d in enumerate(dates)}
