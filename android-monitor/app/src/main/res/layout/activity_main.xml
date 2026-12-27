@@ -7,14 +7,21 @@
     <TextView android:id="@+id/model_status" android:layout_width="match_parent" android:layout_height="wrap_content"
         android:text="本地模型加载中" android:textColor="#9FB0C3" android:paddingTop="6dp"/>
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+        <EditText android:id="@+id/stock_query" android:layout_width="0dp" android:layout_height="wrap_content"
+            android:layout_weight="1" android:singleLine="true" android:hint="输入股票代码或名称"
+            android:textColor="#FFFFFF" android:textColorHint="#9FB0C3" android:inputType="text"/>
+        <Button android:id="@+id/add_stock" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="查询并保存"/>
+    </LinearLayout>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
         <Button android:id="@+id/start_monitor" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="启动监控"/>
         <Button android:id="@+id/refresh" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="立即刷新"/>
     </LinearLayout>
     <TextView android:id="@+id/db_status" android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:text="本地历史记录：0条" android:textColor="#9FB0C3"/>
+        android:text="自选股：0只" android:textColor="#9FB0C3"/>
     <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
         <LinearLayout android:id="@+id/stock_list" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
     </ScrollView>
     <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:text="行情依赖网络；模型推理在手机本地执行。演示参数未训练，不作为买卖依据。" android:textColor="#9FB0C3"/>
+        android:text="自选股保存在手机本地；后台每分钟轮询。当前训练模型数据范围请以训练报告为准，研究结果不构成买卖建议。" android:textColor="#9FB0C3"/>
 </LinearLayout>
