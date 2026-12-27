@@ -1,4 +1,4 @@
-name: Train iRDPG from Release data-v1 (2-layer GRU)
+name: Rebuild verified data-v1 and train 2-layer iRDPG
 
 on:
   push:
@@ -7,17 +7,18 @@ on:
     paths:
       - ".github/workflows/train-from-release.yml"
       - "examples/train_ashare_irdpg.py"
+      - "examples/build_ashare_universe.py"
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: irdpg-release-data-v1-gru2
   cancel-in-progress: true
 
 jobs:
-  train-and-oos:
+  rebuild-and-train:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
@@ -32,85 +33,61 @@ jobs:
           python-version: "3.11"
           cache: "pip"
 
-      - name: Install CPU training dependencies
+      - name: Install data and CPU training dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install numpy pandas pyyaml pytest
+          pip install numpy pandas pyyaml pytest requests akshare baostock
           pip install torch --index-url https://download.pytorch.org/whl/cpu
 
-      - name: Download immutable Release data-v1 assets
+      - name: Rebuild the SSE50 plus CSI300 panel with QFQ and limit-lock masks
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p data/multistock
-          curl --fail --location --retry 5 --retry-all-errors \
-            https://github.com/xuyanyang37-cpu/iRDPG-A-Share-System/releases/download/data-v1/panel.npz \
-            -o data/multistock/panel.npz
-          curl --fail --location --retry 5 --retry-all-errors \
-            https://github.com/xuyanyang37-cpu/iRDPG-A-Share-System/releases/download/data-v1/universe_manifest.json \
-            -o data/multistock/universe_manifest.json
-          curl --fail --location --retry 5 --retry-all-errors \
-            https://github.com/xuyanyang37-cpu/iRDPG-A-Share-System/releases/download/data-v1/daily_long.csv \
-            -o data/multistock/daily_long.csv
+          python examples/build_ashare_universe.py \
+            --start 20200101 \
+            --end 20261225 \
+            --data-dir data/multistock \
+            --max-stocks 291 \
+            --delay 0.15 \
+            --adjust qfq \
+            --universe index 2>&1 | tee data-build.log
 
-      - name: Verify all three Release SHA-256 digests
-        shell: bash
-        run: |
-          set -euo pipefail
-          cat > data/multistock/SHA256SUMS <<'EOF'
-          22115b5176adf78f866ba88db47a2238b9b7ffa725ffa137e8891d3bfabe3e7b  data/multistock/panel.npz
-          043241646f0709f0ffcf10587d8f77ca51be7e65bd4a9b2ef2a13924bd71c649  data/multistock/universe_manifest.json
-          f7cc4df542bab38fe356f87164405dceeb7f0227657a2c648d2f4af64e70ba33  data/multistock/daily_long.csv
-          EOF
-          sha256sum --check data/multistock/SHA256SUMS
-
-      - name: Inspect the published long-table schema
-        run: |
-          python - <<'PY'
-          import pandas as pd
-          from pathlib import Path
-          p=Path("data/multistock/daily_long.csv")
-          sample=pd.read_csv(p,nrows=3)
-          print("daily_long.csv columns:", list(sample.columns))
-          print(sample.head(3).to_string(index=False))
-          PY
-
-      - name: Validate panel structure and release manifest
+      - name: Validate rebuilt data before publishing the Release
         run: |
           python - <<'PY'
           import json
           import numpy as np
+          import pandas as pd
           from pathlib import Path
-          root = Path("data/multistock")
-          manifest = json.loads((root / "universe_manifest.json").read_text(encoding="utf-8"))
-          data = np.load(root / "panel.npz", allow_pickle=False)
-          required = {"dates","symbols","features","open","high","low","close","volume","amount",
-                      "suspended","adj_factor","limit_up_locked","limit_down_locked"}
-          missing = required.difference(data.files)
-          assert not missing, f"panel missing required arrays: {sorted(missing)}"
-          dates = list(map(str, data["dates"]))
-          symbols = list(map(str, data["symbols"]))
-          T, N, F = data["features"].shape
-          assert N == 291, f"expected 291 SSE50/CSI300 union symbols, got {N}"
-          assert len(set(symbols)) == N, "duplicate symbols"
-          assert dates == sorted(dates) and len(set(dates)) == len(dates), "dates not unique and sorted"
-          assert (T, N) == (len(dates), len(symbols))
-          assert F == 8, f"expected 8 causal features, got {F}"
+          root=Path("data/multistock")
+          manifest=json.loads((root/"universe_manifest.json").read_text(encoding="utf-8"))
+          d=np.load(root/"panel.npz",allow_pickle=False)
+          required={"dates","symbols","features","open","high","low","close","volume","amount",
+                    "suspended","adj_factor","limit_up_locked","limit_down_locked"}
+          missing=required.difference(d.files)
+          assert not missing, f"rebuilt panel missing arrays: {sorted(missing)}"
+          dates=list(map(str,d["dates"])); symbols=list(map(str,d["symbols"]))
+          T,N,F=d["features"].shape
+          assert N==291 and len(set(symbols))==N, f"expected 291 unique stocks, got {N}"
+          assert dates==sorted(dates) and len(set(dates))==T
+          assert dates[0]=="2020-01-02" and dates[-1]=="2026-12-25", (dates[0],dates[-1])
+          assert F==8 and T>=1600
           for key in ("open","high","low","close","volume","amount","adj_factor",
                       "suspended","limit_up_locked","limit_down_locked"):
-              assert data[key].shape == (T,N), f"bad shape for {key}: {data[key].shape}"
-          assert np.isfinite(data["features"]).all(), "non-finite feature values"
-          # Pre-listing rows are intentionally zero-filled and marked suspended;
-          # require positive factors only where the panel says a stock is tradable.
-          tradable = ~np.asarray(data["suspended"], dtype=bool)
-          factors = np.asarray(data["adj_factor"], dtype=np.float64)
-          assert np.isfinite(factors).all(), "non-finite adjustment factors"
-          assert (factors[tradable] > 0).all(), "non-positive adjustment factor on a tradable row"
-          assert int(manifest["symbol_count"]) == N
-          assert int(manifest["unique_symbol_count"]) == N
-          assert dates[0] == "2020-01-02" and dates[-1] == "2026-12-25"
-          print(f"Release data validated: {N} unique stocks x {T} sessions x {F} features; {dates[0]} to {dates[-1]}")
-          print("Universe is current SSE50 + CSI300 constituents backfilled historically; survivorship/look-ahead bias must be disclosed.")
+              assert d[key].shape==(T,N), f"bad {key} shape"
+          assert np.isfinite(d["features"]).all()
+          factor=np.asarray(d["adj_factor"],dtype=np.float64)
+          tradable=~np.asarray(d["suspended"],dtype=bool)
+          assert np.isfinite(factor).all() and (factor[tradable]>0).all()
+          assert np.count_nonzero(np.abs(factor[tradable]-1.0)>1e-8)>0, "QFQ factors are all 1.0; refusing raw-only panel"
+          assert int(manifest["symbol_count"])==N==int(manifest["unique_symbol_count"])
+          assert "qfq" in manifest["adjust_policy"].lower()
+          long=pd.read_csv(root/"daily_long.csv",nrows=1)
+          assert "adj_factor" in long.columns, f"daily_long missing adj_factor: {list(long.columns)}"
+          print(f"Validated {N} unique stocks x {T} sessions x {F} features; {dates[0]} to {dates[-1]}")
+          print(f"QFQ non-1 factors on tradable rows: {np.count_nonzero(np.abs(factor[tradable]-1.0)>1e-8)}")
+          print(f"Limit locks: up={int(d['limit_up_locked'].sum())}, down={int(d['limit_down_locked'].sum())}")
+          print("WARNING: current index constituents are backfilled to 2020; survivorship/look-ahead bias remains.")
           PY
 
       - name: Compile and run repository tests
@@ -118,13 +95,89 @@ jobs:
           python -m compileall -q src examples tests
           pytest -q
 
+      - name: Generate SHA-256 manifest and updated Release notes
+        run: |
+          python - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          root=Path("data/multistock")
+          names=("panel.npz","universe_manifest.json","daily_long.csv")
+          hashes={}
+          for name in names:
+              h=hashlib.sha256()
+              with (root/name).open("rb") as f:
+                  for chunk in iter(lambda:f.read(1<<20),b""): h.update(chunk)
+              hashes[name]=h.hexdigest()
+          (root/"SHA256SUMS").write_text("".join(f"{hashes[n]}  {n}\\n" for n in names),encoding="utf-8")
+          m=json.loads((root/"universe_manifest.json").read_text(encoding="utf-8"))
+          notes=f"""## iRDPG A-share data-v1 (rebuilt with QFQ and limit-lock arrays)
+
+          - Universe: SSE50 union CSI300, deduplicated ({m['symbol_count']} symbols).
+          - Date range: {m['actual_panel_date_start']} to {m['actual_panel_date_end']}.
+          - Frequency: daily OHLCV; 8 causal features.
+          - Adjustment: {m['adjust_policy']}.
+          - Limit locks: {m['limit_lock_rule']}.
+          - Universe timing: {m['universe_asof']}.
+
+          SHA-256:
+          panel.npz: {hashes['panel.npz']}
+          universe_manifest.json: {hashes['universe_manifest.json']}
+          daily_long.csv: {hashes['daily_long.csv']}
+
+          Known limitation: current SSE50/CSI300 constituents are backfilled to 2020. Survivorship and look-ahead bias remain; OOS results must disclose this. Research only, not a live-trading guarantee.
+          """
+          (root/"release_notes.md").write_text(notes,encoding="utf-8")
+          print(json.dumps(hashes,indent=2))
+          PY
+
+      - name: Publish the validated dataset to Release data-v1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release upload data-v1 \
+            data/multistock/panel.npz \
+            data/multistock/universe_manifest.json \
+            data/multistock/daily_long.csv \
+            --clobber
+          gh release edit data-v1 --notes-file data/multistock/release_notes.md
+
+      - name: Re-download Release data-v1 and verify the published bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p data/verified-release
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/data-v1"
+          for name in panel.npz universe_manifest.json daily_long.csv; do
+            curl --fail --location --retry 5 --retry-all-errors "$BASE/$name" -o "data/verified-release/$name"
+            cmp "data/multistock/$name" "data/verified-release/$name"
+          done
+          cp data/multistock/SHA256SUMS data/verified-release/SHA256SUMS
+          (cd data/verified-release && sha256sum --check SHA256SUMS)
+
+      - name: Inspect and validate the published Release schema
+        run: |
+          python - <<'PY'
+          import json, numpy as np, pandas as pd
+          from pathlib import Path
+          root=Path("data/verified-release")
+          m=json.loads((root/"universe_manifest.json").read_text(encoding="utf-8"))
+          d=np.load(root/"panel.npz",allow_pickle=False)
+          required={"adj_factor","limit_up_locked","limit_down_locked","suspended"}
+          assert required.issubset(d.files), f"Release panel missing {required.difference(d.files)}"
+          long=pd.read_csv(root/"daily_long.csv",nrows=1)
+          assert "adj_factor" in long.columns
+          assert int(m["symbol_count"])==len(d["symbols"])==291
+          print("Published Release schema OK:",list(d.files))
+          PY
+
       - name: Record immutable run provenance
         run: |
           mkdir -p training-output/multistock
           python - <<'PY'
           import json, os, hashlib
           from pathlib import Path
-          root=Path("data/multistock")
+          root=Path("data/verified-release")
           hashes={}
           for name in ("panel.npz","universe_manifest.json","daily_long.csv"):
               h=hashlib.sha256()
@@ -141,7 +194,7 @@ jobs:
             "training":{"episodes":30,"train_ratio":0.8,"demo_episodes":8,
                         "pretrain_updates":40,"updates_per_episode":3,"batch_size":4,
                         "seed":42,"max_assets":100},
-            "warning":"Current index constituents are backfilled to 2020; survivorship/look-ahead bias is present."
+            "warning":"Current SSE50/CSI300 constituents are backfilled historically; survivorship/look-ahead bias is present."
           }
           Path("training-output/multistock/run_metadata.json").write_text(
               json.dumps(meta,ensure_ascii=False,indent=2),encoding="utf-8")
@@ -156,7 +209,7 @@ jobs:
         run: |
           set -euo pipefail
           python examples/train_ashare_irdpg.py \
-            --data data/multistock/panel.npz \
+            --data data/verified-release/panel.npz \
             --train-ratio 0.8 \
             --max-assets 100 \
             --episodes 30 \
@@ -213,5 +266,6 @@ jobs:
           path: |
             training-output/multistock/
             data/multistock/SHA256SUMS
+            data-build.log
           if-no-files-found: warn
           retention-days: 90
