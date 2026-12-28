@@ -92,7 +92,7 @@ jobs:
             --batch-size 2 \
             --sequence-length 64 \
             --episode-length 128 \
-            --hidden-dim 256 \
+            --hidden-dim 1024 \
             --num-layers 4 \
             --device "${{ inputs.device || 'auto' }}" \
             --output-dir artifacts/irdpg-single-stock
@@ -100,7 +100,7 @@ jobs:
       - name: Upload trained model and report
         uses: actions/upload-artifact@v4
         with:
-          name: iRDPG-291-single-stock-4x256
+          name: iRDPG-291-single-stock-4x1024
           path: artifacts/irdpg-single-stock/
           if-no-files-found: error
           retention-days: 90
