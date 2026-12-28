@@ -1,0 +1,64 @@
+name: Train three-stock iRDPG (6 windows x 5 seeds)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'examples/train_ashare_3stock_30runs.py'
+      - '.github/workflows/train-3stock-30runs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: irdpg-three-stock-30runs
+  cancel-in-progress: false
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      OMP_NUM_THREADS: "2"
+      MKL_NUM_THREADS: "2"
+      OPENBLAS_NUM_THREADS: "1"
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install CPU training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy pandas
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Download pinned data-v1 dataset
+        run: |
+          set -euo pipefail
+          curl -fL --retry 5 --retry-delay 3 \
+            https://github.com/xuyanyang37-cpu/iRDPG-A-Share-System/releases/download/data-v1/panel.npz \
+            -o panel.npz
+          echo "984ea06047243ff1933ed5ac47861179749212c2f708f9694cb75fb15806c1f5  panel.npz" | sha256sum -c -
+      - name: Validate data and run 30 trainings
+        run: |
+          python - <<'PY'
+          import numpy as np
+          d=np.load("panel.npz",allow_pickle=True)
+          print("keys:",d.files)
+          for k in ("dates","symbols","features","open","high","low","close"):
+              assert k in d.files, f"missing required field: {k}"
+          print("dates:",len(d["dates"]),"symbols:",len(d["symbols"]),"features:",d["features"].shape)
+          PY
+          python examples/train_ashare_3stock_30runs.py \
+            --data panel.npz --folds 6 --min-train-periods 756 \
+            --validation-periods 126 --test-periods 126 --step-periods 126
+      - name: Upload checkpoints and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: irdpg-three-stock-6fold-5seed
+          path: training-output/three-stock-30runs/
+          if-no-files-found: warn
+          retention-days: 90
