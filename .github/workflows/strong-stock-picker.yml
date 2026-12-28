@@ -2,7 +2,10 @@ name: Build Strong Stock Picker APK
 on:
   push:
     branches:
+      - main
       - app/strong-stock-picker-v1
+    paths:
+      - 'apps/StrongStockPicker/**'
   workflow_dispatch:
 permissions:
   contents: read
