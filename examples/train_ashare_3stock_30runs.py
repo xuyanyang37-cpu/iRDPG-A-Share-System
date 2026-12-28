@@ -146,6 +146,32 @@ def train_one(data, fold, seed, fit_end, val_end, test_end, outdir, device):
     print("RUN_RESULT "+json.dumps(report,ensure_ascii=False), flush=True)
     return report
 
+def smoke_test(data, device):
+    """Exercise env, both expert-label paths, replay, and one GRU update before the long run."""
+    n=min(3, len(data["symbols"]))
+    if n < 1 or data["features"].shape[0] < 40:
+        raise ValueError("smoke test requires at least one stock and 40 trading days")
+    sample={k:(v[:40,:n] if k in ("features","open","high","low","close") else v[:n] if k=="symbols" else v[:40] if k=="dates" else v[:40,:n])
+            for k,v in data.items()}
+    env=make_env(sample,0,40)
+    demo_w,bc_w=teacher_targets(sample,40,n)
+    demo_policy=indexed_weight_policy(env,demo_w)
+    bc_policy=indexed_weight_policy(env,bc_w)
+    obs_dim=env.reset().shape[0]
+    cfg=IRDPGConfig(obs_dim=obs_dim,action_dim=n+1,hidden_dim=512,num_layers=4,device=device)
+    agent=IRDPGAgent(cfg)
+    for _ in range(2):
+        rollout,_=collect_episode(env,agent,demo_policy,use_expert=True,explore=False,
+                                  behavior_cloning_policy=bc_policy)
+        agent.replay.add_episode(rollout,is_demo=True)
+    update=agent.update(batch_size=2,sequence_length=0)
+    if update is None:
+        raise RuntimeError("smoke test failed: replay update returned None")
+    print(json.dumps({"smoke_test":"passed","stocks":n,"days":40,
+                      "obs_dim":obs_dim,"action_dim":n+1,"update":update},
+                     ensure_ascii=False),flush=True)
+
+
 def main():
     ap=argparse.ArgumentParser()
     ap.add_argument("--data", required=True)
@@ -165,13 +191,27 @@ def main():
     print(json.dumps({"device":device,"gpu":torch.cuda.get_device_name(0) if device=="cuda" else None,
         "assets":N,"max_positions":MAX_POSITIONS,"seeds":SEEDS,"folds":args.folds,
         "episodes_cap":MAX_EPISODES,"early_stop_patience_episodes":25},ensure_ascii=False),flush=True)
+    smoke_test(data, device)
     results=[]
+    progress_path=Path(args.output)/"progress.json"
+    Path(args.output).mkdir(parents=True,exist_ok=True)
     for fold in range(1,args.folds+1):
         fit_end=args.min_train_periods+(fold-1)*args.step_periods
         val_end=fit_end+args.validation_periods
         test_end=val_end+args.test_periods
         for seed in SEEDS:
-            results.append(train_one(data,fold,seed,fit_end,val_end,test_end,args.output,device))
+            print(json.dumps({"event":"RUN_START","fold":fold,"seed":seed,
+                              "completed":len(results),"expected":args.folds*len(SEEDS)},
+                             ensure_ascii=False),flush=True)
+            report=train_one(data,fold,seed,fit_end,val_end,test_end,args.output,device)
+            results.append(report)
+            progress={"runs_completed":len(results),"runs_expected":args.folds*len(SEEDS),
+                      "last_completed":{"fold":fold,"seed":seed},
+                      "completed_runs":results}
+            progress_path.write_text(json.dumps(progress,ensure_ascii=False,indent=2))
+            print(json.dumps({"event":"RUN_COMPLETED","fold":fold,"seed":seed,
+                              "completed":len(results),"expected":args.folds*len(SEEDS)},
+                             ensure_ascii=False),flush=True)
     # Aggregate seeds within each window first; windows are the statistical units.
     fold_rows=[]
     for fold in range(1,args.folds+1):
