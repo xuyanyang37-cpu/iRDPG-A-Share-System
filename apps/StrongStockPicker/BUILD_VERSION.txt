@@ -1,0 +1,2 @@
+StrongStockPicker 1.0.0
+Standalone Java Android app
