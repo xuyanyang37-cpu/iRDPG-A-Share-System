@@ -164,6 +164,14 @@ def main():
     parser.add_argument("--hidden-dim", type=int, default=1024)
     parser.add_argument("--num-layers", type=int, default=4)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--train-end-index", type=int, default=None,
+                        help="Exclusive training end index for rolling validation")
+    parser.add_argument("--test-start-index", type=int, default=None,
+                        help="Inclusive OOS test start index; permits a validation gap")
+    parser.add_argument("--test-end-index", type=int, default=None,
+                        help="Exclusive OOS test end index")
+    parser.add_argument("--skip-checkpoint", action="store_true",
+                        help="Skip large model/optimizer checkpoint in repeated validation runs")
     parser.add_argument("--device", default="auto", choices=("auto", "cpu", "cuda"))
     args = parser.parse_args()
 
@@ -186,9 +194,13 @@ def main():
     for key in ("open", "high", "low", "close"):
         if np.asarray(data[key]).shape != (t_count, n_assets):
             raise ValueError(f"{key} 形状必须是 [T,N]")
-    train_end = int(t_count * args.train_ratio)
-    if train_end <= max(252, args.episode_length + 2) or t_count - train_end < 30:
-        raise ValueError("数据长度不足以完成训练和独立样本外测试")
+    train_end = int(args.train_end_index) if args.train_end_index is not None else int(t_count * args.train_ratio)
+    test_start = int(args.test_start_index) if args.test_start_index is not None else train_end
+    test_end = int(args.test_end_index) if args.test_end_index is not None else t_count
+    if train_end <= max(252, args.episode_length + 2) or test_start < train_end or test_end <= test_start or test_end > t_count:
+        raise ValueError("训练/验证/测试索引无效：必须满足 252 < train_end <= test_start < test_end <= T")
+    if test_end - test_start < 30:
+        raise ValueError("样本外测试区间至少需要30个交易日")
 
     normalized, feature_mean, feature_std = normalize_features(features, train_end)
     data["features"] = normalized
@@ -232,16 +244,17 @@ def main():
         log_every=1,
     )
 
-    test_env = make_env(data, train_end - 1, t_count)
+    test_env = make_env(data, test_start - 1, test_end)
     model_equity, model_actions = run_policy(agent, test_env)
-    momentum_equity, momentum_actions = run_single_stock_momentum(data, train_end - 1, t_count)
+    momentum_equity, momentum_actions = run_single_stock_momentum(data, test_start - 1, test_end)
     model_metrics = performance_metrics(model_equity)
     momentum_metrics = performance_metrics(momentum_equity)
 
     output = Path(args.output_dir)
     output.mkdir(parents=True, exist_ok=True)
     checkpoint_path = output / "irdpg_actor_critic.pt"
-    agent.save(str(checkpoint_path))
+    if not args.skip_checkpoint:
+        agent.save(str(checkpoint_path))
     np.savez_compressed(
         output / "feature_normalization.npz",
         mean=feature_mean,
@@ -266,8 +279,10 @@ def main():
         "data_period": {
             "start": str(pd.to_datetime(dates[0])),
             "train_end": str(pd.to_datetime(dates[train_end - 1])),
-            "test_start": str(pd.to_datetime(dates[train_end])),
-            "test_end": str(pd.to_datetime(dates[-1])),
+            "validation_start": str(pd.to_datetime(dates[train_end])) if test_start > train_end else None,
+            "validation_end": str(pd.to_datetime(dates[test_start - 1])) if test_start > train_end else None,
+            "test_start": str(pd.to_datetime(dates[test_start])),
+            "test_end": str(pd.to_datetime(dates[test_end - 1])),
         },
         "architecture": {
             "input_dim": obs_dim,
@@ -293,6 +308,8 @@ def main():
             "single_stock_20d_momentum": momentum_metrics,
             "model_mean_stock_exposure": float(model_actions[:, :-1].sum(axis=1).mean()),
             "model_cash_ratio": float(model_actions[:, -1].mean()),
+            "model_active_days": int((model_actions[:, :-1].sum(axis=1) > 0.5).sum()),
+            "model_switches": int(np.sum(np.argmax(model_actions[1:], axis=1) != np.argmax(model_actions[:-1], axis=1))) if len(model_actions) > 1 else 0,
             "model_max_simultaneous_positions": int((model_actions[:, :-1] > 1e-6).sum(axis=1).max()),
         },
         "limitations": [
@@ -305,7 +322,10 @@ def main():
     with open(output / "report.json", "w", encoding="utf-8") as handle:
         json.dump(report, handle, ensure_ascii=False, indent=2)
     print(json.dumps({k: v for k, v in report.items() if k != "symbols" and k != "training"}, ensure_ascii=False, indent=2))
-    print("CHECKPOINT:", checkpoint_path)
+    if not args.skip_checkpoint:
+        print("CHECKPOINT:", checkpoint_path)
+    else:
+        print("CHECKPOINT: skipped for repeated validation run")
     print("REPORT:", output / "report.json")
 
 
