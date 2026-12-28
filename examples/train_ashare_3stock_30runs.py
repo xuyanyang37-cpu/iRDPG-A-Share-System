@@ -4,8 +4,14 @@ Six expanding windows x five seeds. Each window has separate train/validation/te
 periods; early stopping uses validation CAGR + 0.5 * validation max drawdown.
 The test interval is never used for model selection.
 """
-import argparse, json, os, random, time
+import argparse, json, os, random, time, sys
 from pathlib import Path
+
+# Running a file under examples/ sets sys.path[0] to examples/, not the repo root.
+# Add the checkout root explicitly so `from src...` works in GitHub Actions and locally.
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 import numpy as np
 import pandas as pd
 import torch
@@ -95,6 +101,8 @@ def train_one(data, fold, seed, fit_end, val_end, test_end, outdir, device):
         agent.replay.add_episode(demo, is_demo=True)
     for _ in range(100): agent.update(batch_size=8, sequence_length=0)
     for episode in range(1, MAX_EPISODES+1):
+        # Validation switches modules to eval(); restore dropout/training mode.
+        agent.train()
         rollout, reward = collect_episode(train_env, agent, demo_policy, use_expert=False,
                                           explore=True, behavior_cloning_policy=bc_policy)
         agent.replay.add_episode(rollout, is_demo=False)
