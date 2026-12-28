@@ -62,6 +62,7 @@ def test_reference_shared_rnn_agent_accepts_sequence_windows():
     action=agent.act(np.zeros((4,5),dtype=np.float32),np.zeros(2,dtype=np.float32))
     assert action.shape==(2,)
     assert np.isclose(action.sum(),1.0)
+    assert np.count_nonzero(action > 1e-8) == 1
     assert agent.rnn_hidden.shape==(1,1,16)
     metrics=agent.update(batch_size=2,sequence_length=5)
     assert metrics is not None
