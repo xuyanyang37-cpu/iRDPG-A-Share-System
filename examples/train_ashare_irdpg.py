@@ -26,7 +26,9 @@ def make_env(data,start,end,**kwargs):
         limit_down_locked=data.get("limit_down_locked",None)[sl] if "limit_down_locked" in data else None,
         **kwargs)
 
-def build_dual_thrust_weights(data,train_end,lookback=20):
+def build_dual_thrust_weights(data,train_end,max_positions=3,max_weight=None,lookback=20):
+    max_positions=min(int(max_positions),len(data["symbols"]))
+    max_weight=(1.0/max_positions) if max_weight is None else float(max_weight)
     dates=pd.to_datetime(data["dates"][:train_end])
     symbols=[str(s) for s in data["symbols"]]
     rows=[]
@@ -37,8 +39,8 @@ def build_dual_thrust_weights(data,train_end,lookback=20):
                          "close":data["close"][t,j]})
     frame=pd.DataFrame(rows)
     _,sorted_symbols,sorted_w=build_dual_thrust_expert_weights(
-        frame,lookback=lookback,max_positions=min(10,len(symbols)),
-        max_weight=min(0.15,1.0/max(1,min(10,len(symbols)))))
+        frame,lookback=lookback,max_positions=max_positions,
+        max_weight=max_weight)
     weights=np.zeros((train_end,len(symbols)+1),dtype=np.float32)
     for k,symbol in enumerate(sorted_symbols):
         weights[:,symbols.index(symbol)]=sorted_w[:,k]
@@ -81,19 +83,22 @@ def main():
     parser.add_argument("--demo-episodes",type=int,default=20)
     parser.add_argument("--pretrain-updates",type=int,default=200)
     parser.add_argument("--output",default="ashare_irdpg_oos.json")
+    parser.add_argument("--max-positions",type=int,default=3,help="组合最大持股数（硬上限3）")
     args=parser.parse_args()
     raw=np.load(args.data,allow_pickle=True)
     data={k:raw[k] for k in raw.files}
     T,N,F=data["features"].shape
+    if not 1 <= args.max_positions <= 3:
+        raise ValueError("--max-positions 必须在 1 到 3 之间")
     if N>100:
         raise ValueError("此研究版仅支持预先筛选的最多100只候选股；5000只全市场需先做独立候选排序，不能直接作为Actor动作维度。")
     train_end=int(T*args.train_ratio)
     if train_end<30 or T-train_end<3: raise ValueError("数据太短，无法训练与样本外测试")
-    asset_max_weight = 1.0 if N == 1 else min(0.15, 1.0 / min(10, N))
-    asset_max_positions = 1 if N == 1 else min(10, N)
+    asset_max_positions = min(args.max_positions, N)
+    asset_max_weight = 1.0 / asset_max_positions
     train_env=make_env(data,0,train_end,episode_start=0,episode_end=train_end-1,
                        max_positions=asset_max_positions,max_weight=asset_max_weight)
-    demo_weights=build_dual_thrust_weights(data,train_end)
+    demo_weights=build_dual_thrust_weights(data,train_end,asset_max_positions,asset_max_weight)
     bc_weights=hindsight_portfolio_targets(data["high"][:train_end],
         data["low"][:train_end],data["close"][:train_end],
         max_positions=asset_max_positions,
@@ -114,7 +119,7 @@ def main():
                       max_positions=asset_max_positions,max_weight=asset_max_weight)
     agent_equity=evaluate_policy(agent,test_env)
     baseline_env=make_env(data,train_end-1,T,episode_start=0,episode_end=T-train_end,
-                          max_positions=N,max_weight=1.0/N)
+                          max_positions=asset_max_positions,max_weight=asset_max_weight)
     baseline_equity=evaluate_equal_weight(baseline_env)
     report={"train_end":str(pd.to_datetime(data["dates"][train_end-1])),
             "test_start":str(pd.to_datetime(data["dates"][train_end])),
