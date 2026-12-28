@@ -82,9 +82,9 @@ jobs:
         run: |
           python examples/run_291_robust_validation.py \
             --data data/panel.npz \
-            --seeds "\${{ inputs.seeds || '42,43,44' }}" \
-            --folds "\${{ inputs.folds || '3' }}" \
-            --episodes "\${{ inputs.episodes || '100' }}" \
+            --seeds "${{ inputs.seeds || '42,43,44' }}" \
+            --folds "${{ inputs.folds || '3' }}" \
+            --episodes "${{ inputs.episodes || '100' }}" \
             --hidden-dim 1024 \
             --num-layers 4 \
             --device auto \
