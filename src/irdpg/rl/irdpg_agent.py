@@ -138,6 +138,13 @@ class IRDPGAgent:
         self.ou_state.fill(0.0)
         self.rnn_hidden = None
 
+    @staticmethod
+    def _straight_through_categorical(probabilities):
+        """Hard one-hot action in the forward pass, softmax gradient backward."""
+        indices = probabilities.argmax(dim=-1)
+        hard = F.one_hot(indices, num_classes=probabilities.shape[-1]).to(probabilities.dtype)
+        return hard - probabilities.detach() + probabilities
+
     @torch.no_grad()
     def act(self, obs, prev_action=None, explore=False):
         x = np.asarray(obs, dtype=np.float32)
@@ -162,11 +169,14 @@ class IRDPGAgent:
                 self.cfg.ou_theta * (-self.ou_state)
                 + self.cfg.ou_sigma * np.random.randn(self.cfg.action_dim)
             ).astype(np.float32)
-            noisy = action + self.ou_state
-            noisy -= noisy.max()
-            noisy = np.exp(noisy)
-            action = noisy / max(float(noisy.sum()), 1e-12)
-        return action.astype(np.float32)
+            # Explore in logit space, then execute one categorical decision.
+            scores = np.log(np.clip(action, 1e-12, 1.0)) + self.ou_state
+        else:
+            scores = action
+        selected = int(np.argmax(scores))
+        hard_action = np.zeros(self.cfg.action_dim, dtype=np.float32)
+        hard_action[selected] = 1.0
+        return hard_action
 
     def _soft_update(self, source, target):
         with torch.no_grad():
@@ -274,14 +284,18 @@ class IRDPGAgent:
             else:
                 _, actor_hidden = self.rnn(flat_o)
                 actor_features = actor_hidden[-1].reshape(batch, steps, self.cfg.hidden_dim)
-            policy_actions = self.actor(actor_features)
+            policy_probabilities = self.actor(actor_features)
+            # The critic sees the same hard categorical action that the
+            # environment executes; straight-through gradients train the actor.
+            policy_actions = self._straight_through_categorical(policy_probabilities)
             q_policy = self.critic(actor_features, policy_actions)
             q_behavior = self.critic(actor_features, A)
             q_expert = self.critic(actor_features, E)
             policy_loss = -(q_policy * M).sum() / M.sum().clamp_min(1.0)
             total_loss = policy_loss
             if self.cfg.behavior_cloning and M.sum().item() > 0:
-                raw_bc = ((policy_actions - E) ** 2).sum(dim=-1, keepdim=True)
+                # Imitation loss uses probabilities for a stable differentiable target.
+                raw_bc = ((policy_probabilities - E) ** 2).sum(dim=-1, keepdim=True)
                 bc_mask = M
                 if self.cfg.q_filter:
                     # Reference Q-filter compares expert Q against replay-action Q.
