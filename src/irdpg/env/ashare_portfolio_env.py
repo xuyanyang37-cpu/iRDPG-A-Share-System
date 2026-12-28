@@ -83,6 +83,19 @@ class ASharePortfolioEnv:
         if a.sum()<=1e-12: a[-1]=1.0
         a/=a.sum()
         stock=a[:-1]
+        # With a one-stock mandate, the action is categorical (one stock or cash),
+        # not a fractional 292-way softmax allocation. Convert the selected stock
+        # to the configured maximum exposure so probability dilution cannot leave
+        # the account accidentally almost entirely in cash.
+        if self.max_positions == 1:
+            selected = int(np.argmax(a))
+            projected = np.zeros(self.N + 1, dtype=np.float64)
+            if selected < self.N:
+                projected[selected] = min(self.max_weight, 1.0)
+                projected[-1] = 1.0 - projected[selected]
+            else:
+                projected[-1] = 1.0
+            return projected
         if self.max_positions>0 and np.count_nonzero(stock>1e-8)>self.max_positions:
             keep=np.argsort(stock)[-self.max_positions:]
             mask=np.zeros(self.N); mask[keep]=1.0; stock*=mask
