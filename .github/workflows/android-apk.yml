@@ -75,6 +75,10 @@ jobs:
           test -s android-monitor/app/src/main/assets/irdpg/model_manifest.json
           cat android-monitor/app/src/main/assets/irdpg/model_manifest.json
 
+      - name: Run Android unit tests
+        working-directory: android-monitor
+        run: gradle testDebugUnitTest --no-daemon
+
       - name: Compile Android debug APK
         working-directory: android-monitor
         run: gradle assembleDebug --no-daemon
@@ -99,7 +103,7 @@ jobs:
       - name: Upload APK, ONNX model and manifest
         uses: actions/upload-artifact@v4
         with:
-          name: iRDPG-Android-1.0.1-GRU4-multistock
+          name: iRDPG-Android-1.0.2-GRU4-top3
           path: |
             android-monitor/app/build/outputs/apk/debug/app-debug.apk
             android-monitor/app/src/main/assets/irdpg/irdpg_actor.onnx

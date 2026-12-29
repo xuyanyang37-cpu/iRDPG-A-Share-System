@@ -20,6 +20,7 @@ public class IRDPGOnnxModel implements AutoCloseable {
     private float[][][] hidden;
     private String version="unknown";
     private String[] symbols=new String[0];
+    private String[] featureColumns=new String[0];
 
     public void load(Context context) throws Exception {
         byte[] modelBytes=readAsset(context,"irdpg/irdpg_actor.onnx");
@@ -32,12 +33,23 @@ public class IRDPGOnnxModel implements AutoCloseable {
         sequenceLength=manifest.optInt("sequence_length",1);
         version=manifest.optString("version","unknown");
         JSONArray symbolArray=manifest.getJSONArray("symbols");
+        JSONArray featureArray=manifest.getJSONArray("feature_columns");
+        featureColumns=new String[featureArray.length()];
+        for(int i=0;i<featureColumns.length;i++) featureColumns[i]=featureArray.getString(i);
         symbols=new String[symbolArray.length()];
         for(int i=0;i<symbols.length;i++) symbols[i]=symbolArray.getString(i);
         mean=toDouble(normalization.getJSONArray("mean"));
         scale=toDouble(normalization.getJSONArray("scale"));
         if(numLayers!=4 || hiddenDim!=512)
             throw new Exception("不是指定的4层GRU/512隐藏维度模型");
+        if(featureColumns.length!=mean.length)
+            throw new Exception("模型特征列清单与归一化参数不匹配");
+        String[] expectedFeatures=PortfolioObservationBuilder.FEATURE_COLUMNS;
+        if(expectedFeatures.length!=featureColumns.length)
+            throw new Exception("当前App不支持该模型特征版本");
+        for(int i=0;i<expectedFeatures.length;i++)
+            if(!expectedFeatures[i].equals(featureColumns[i]))
+                throw new Exception("模型特征顺序不匹配："+featureColumns[i]);
         if(actionDim!=symbols.length+1)
             throw new Exception("模型动作维度与股票映射不匹配");
         if(obsDim!=symbols.length*(mean.length+1)+3 || scale.length!=mean.length)
@@ -75,6 +87,7 @@ public class IRDPGOnnxModel implements AutoCloseable {
     public int getActionDim(){return actionDim;}
     public int getAssetCount(){return symbols.length;}
     public String[] getSymbols(){return symbols.clone();}
+    public String[] getFeatureColumns(){return featureColumns.clone();}
     public String getStatus(){
         return session==null?"iRDPG多股票模型未加载":
                 "最新4层GRU多股票模型 v"+version+" 已加载（"+symbols.length+"只候选股+现金；等待组合行情输入）";

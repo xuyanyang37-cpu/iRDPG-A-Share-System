@@ -45,5 +45,46 @@ public class LocalModel implements AutoCloseable {
         }
     }
 
+    /**
+     * 完整组合推理入口。rawFeatures 必须按模型训练时的特征列顺序、
+     * 按 manifest 中的100只股票顺序传入；prices/currentShares 顺序也必须相同。
+     * 返回最多3只股票的目标持仓建议，不会发送真实订单。
+     */
+    public synchronized PortfolioExecutionPolicy.Result inferTopThree(
+            float[][] rawFeatures, float[] actualAssetWeights, float cashWeight,
+            double equity, double initialEquity, double previousDailyReturn,
+            double[] prices, int[] currentShares) throws Exception {
+        float[] observation = PortfolioObservationBuilder.build(
+                rawFeatures, model.getMean(), model.getScale(), actualAssetWeights,
+                cashWeight, equity, initialEquity, previousDailyReturn);
+        if (observation.length != model.getObservationDim())
+            throw new Exception("组合观测维度与当前GRU4模型不一致");
+        float[] actorWeights = model.infer(observation);
+        return PortfolioExecutionPolicy.apply(model.getSymbols(), actorWeights,
+                prices, currentShares, equity, PortfolioExecutionPolicy.DEFAULT_MAX_POSITIONS,
+                PortfolioExecutionPolicy.DEFAULT_LOT_SIZE);
+    }
+
+    /** 便于界面展示的三股约束结果；金额为估算值，不含交易费用和滑点。 */
+    public String formatTopThree(PortfolioExecutionPolicy.Result result) {
+        if (result == null) return "尚无有效组合推理结果";
+        StringBuilder out = new StringBuilder("GRU4模型前三持仓约束结果（研究建议，非自动下单）\n");
+        for (PortfolioExecutionPolicy.Target t : result.targets) {
+            out.append(t.symbol).append("  ").append(t.action)
+               .append("  目标").append(t.targetShares).append("股")
+               .append("  变化").append(t.shareDelta).append("股")
+               .append("  目标金额").append(String.format(Locale.CHINA,"%.0f元",t.targetValue))
+               .append("  Actor权重").append(String.format(Locale.US,"%.2f%%",t.rawModelWeight*100.0f))
+               .append("\n");
+        }
+        out.append("Actor原始现金权重：")
+           .append(String.format(Locale.US,"%.2f%%",result.rawCashWeight*100.0f))
+           .append("；三股约束后现金权重：")
+           .append(String.format(Locale.US,"%.2f%%",result.constrainedCashWeight*100.0f))
+           .append("；整手取整后估算现金：")
+           .append(String.format(Locale.CHINA,"%.0f元",result.estimatedCash));
+        return out.toString();
+    }
+
     @Override public void close() { model.close(); }
 }

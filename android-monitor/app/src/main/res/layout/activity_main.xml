@@ -3,7 +3,7 @@
     android:layout_width="match_parent" android:layout_height="match_parent"
     android:orientation="vertical" android:padding="16dp" android:background="#101722">
     <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:text="iRDPG 股票监控" android:textColor="#FFFFFF" android:textSize="24sp"/>
+        android:text="iRDPG 股票监控 1.0.2" android:textColor="#FFFFFF" android:textSize="24sp"/>
     <TextView android:id="@+id/model_status" android:layout_width="match_parent" android:layout_height="wrap_content"
         android:text="本地模型加载中" android:textColor="#9FB0C3" android:paddingTop="6dp"/>
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
@@ -16,5 +16,5 @@
         <LinearLayout android:id="@+id/stock_list" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
     </ScrollView>
     <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:text="行情依赖网络；模型推理在手机本地执行。演示参数未训练，不作为买卖依据。" android:textColor="#9FB0C3"/>
+        android:text="已集成GRU4多股票Actor；需接入训练指定的100只股票日线特征后才输出前三持仓建议。当前单股行情不等于模型输入，不产生伪买卖信号。" android:textColor="#9FB0C3"/>
 </LinearLayout>
