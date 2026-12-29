@@ -34,3 +34,17 @@ def test_limit_up_lock_blocks_buy():
     env.reset()
     _,_,_,_,info=env.step(np.array([.5,0,.5]))
     assert info["shares"][0]==0
+
+
+def test_single_stock_action_selects_full_target_exposure_not_softmax_fraction():
+    T,N,F=5,2,3
+    prices=np.full((T,N),10.0)
+    env=ASharePortfolioEnv(features=np.zeros((T,N,F),dtype=np.float32),
+        open_price=prices,high_price=prices*1.01,low_price=prices*.99,close_price=prices,
+        initial_cash=100000,max_positions=1,max_weight=1.0,
+        commission_rate=0.0,min_commission=0.0,stamp_tax_rate=0.0,
+        transfer_fee_rate=0.0,slippage_rate=0.0)
+    projected=env._project(np.array([1.0/3,1.0/3,1.0/3],dtype=np.float32))
+    assert np.array_equal(projected,np.array([1.0,0.0,0.0]))
+    cash=env._project(np.array([0.1,0.2,0.7],dtype=np.float32))
+    assert np.array_equal(cash,np.array([0.0,0.0,1.0]))

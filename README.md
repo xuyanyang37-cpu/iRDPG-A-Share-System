@@ -229,3 +229,28 @@ python examples/train_002600_intraday_irdpg.py --data data/002600/minutes/002600
 可先用较小训练规模验证流程，例如 `--episodes 5 --demo-episodes 2 --pretrain-updates 5`。输出报告默认写入 `intraday_irdpg_oos.json`。
 
 **研究边界：** 当前分钟级训练示例是单股票、单次时间切分的研究基线；不是全市场多股票分钟组合训练，也不是交易所级撮合。hindsight 标签只在训练区生成，不可用于实时决策。盘口排队、部分成交、集合竞价、成交量冲击、分钟涨跌停价计算和多年分钟数据仍需进一步完善。运行前请检查 NPZ 时间范围、异常价格、缺失 bar 和数据源授权；不能把单次测试结果视为稳定收益证明。
+
+## 291 只股票单股持仓 iRDPG 强化学习实验
+
+新增独立入口 examples/train_291_single_stock_irdpg.py，不覆盖监督学习 Run #2。该实验使用 Release data-v1 的 291 只股票日线面板，Actor 输出 291 只股票加现金共 292 个动作权重，A 股环境强制 max_positions=1、max_weight=1.0，允许空仓。
+
+训练链路：
+- 4 层 GRU、hidden_dim=256 的循环 Actor-Critic。
+- iRDPG off-policy TD 更新、目标网络、OU 探索、episode prioritized replay。
+- Dual Thrust 完整专家轨迹预热 + hindsight 行为克隆标签；hindsight 只用于训练监督，不作为实时观测。
+- 差分夏普比率作为逐步强化学习奖励。
+- 随机 128 交易日训练窗口，64 步截断 BPTT；训练期统计量归一化，避免使用测试期统计量。
+- 测试期与单股 20 日动量策略比较，输出 checkpoint、归一化参数、净值曲线和 JSON 报告。
+
+本次修复了一个关键问题：此前 replay 更新把每个交易日的状态单独送入 GRU，训练阶段没有跨交易日反向传播；现在对完整连续 episode 片段按时间顺序执行 GRU，并在 target GRU 中保留前序状态。测试会检查 GRU 与 Actor 参数确实发生更新。
+
+本机执行：
+
+    pip install numpy pandas torch
+    python examples/train_291_single_stock_irdpg.py --data panel.npz --episodes 100 --device auto
+
+GitHub Actions 可手动运行 .github/workflows/train-291-single-stock-irdpg.yml，下载并校验 data-v1，训练后上传模型与报告 Artifact。
+
+算力说明：workflow 使用标准 ubuntu-latest runner；该 runner 通常没有 GPU。--device auto 会检测 CUDA，有 GPU 才使用 GPU，否则使用 CPU。不能把普通 GitHub runner 描述为 GPU 训练环境。
+
+研究边界：data-v1 使用当前 SSE50/CSI300 成分股回填历史，存在幸存者偏差；当前日线环境不是交易所级撮合引擎。单次样本外结果不能证明年化收益超过 30% 或最大回撤低于 8%。完成多随机种子 walk-forward 验证前，不应将模型用于实盘。

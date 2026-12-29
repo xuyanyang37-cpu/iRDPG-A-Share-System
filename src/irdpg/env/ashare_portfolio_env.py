@@ -13,7 +13,8 @@ class ASharePortfolioEnv:
                  initial_cash=1_000_000.0,max_positions=10,max_weight=0.15,
                  commission_rate=0.0003,min_commission=5.0,stamp_tax_rate=0.0005,
                  transfer_fee_rate=0.00001,slippage_rate=0.001,lot_size=100,
-                 dsr_eta=0.01,episode_start=0,episode_end=None):
+                 dsr_eta=0.01,episode_start=0,episode_end=None,
+                 episode_length=None):
         self.features=np.asarray(features,dtype=np.float32)
         self.open=np.asarray(open_price,dtype=np.float64)
         self.high=np.asarray(high_price,dtype=np.float64)
@@ -33,9 +34,13 @@ class ASharePortfolioEnv:
         self.min_commission=float(min_commission); self.stamp_tax_rate=float(stamp_tax_rate)
         self.transfer_fee_rate=float(transfer_fee_rate); self.slippage_rate=float(slippage_rate)
         self.lot_size=int(lot_size); self.episode_start=int(episode_start)
-        self.episode_end=self.T-1 if episode_end is None else int(episode_end)
-        if self.episode_start<0 or self.episode_end>=self.T or self.episode_end-self.episode_start<2:
+        self._episode_end_bound=self.T-1 if episode_end is None else int(episode_end)
+        self.episode_length=None if episode_length is None else int(episode_length)
+        if self.episode_start<0 or self._episode_end_bound>=self.T or self._episode_end_bound-self.episode_start<2:
             raise ValueError("episode 日期范围无效，至少需要三个交易日")
+        if self.episode_length is not None and (self.episode_length<2 or self.episode_length>self._episode_end_bound-self.episode_start):
+            raise ValueError("episode_length 必须在 2 到可用训练区间长度之间")
+        self.episode_end=self._episode_end_bound
         self.dsr_eta=float(dsr_eta); self.reset()
 
     @staticmethod
@@ -43,7 +48,15 @@ class ASharePortfolioEnv:
         return np.full(shape,default,dtype=bool) if x is None else np.asarray(x,dtype=bool)
 
     def reset(self):
-        self.index=self.episode_start
+        # Randomized training windows reduce repeated exposure to one fixed
+        # historical path. OOS environments leave episode_length unset.
+        if self.episode_length is not None:
+            latest_start=self._episode_end_bound-self.episode_length
+            self.index=int(np.random.randint(self.episode_start,latest_start+1))
+            self.episode_end=self.index+self.episode_length
+        else:
+            self.index=self.episode_start
+            self.episode_end=self._episode_end_bound
         self.cash=self.initial_cash
         self.shares=np.zeros(self.N,dtype=np.int64)
         self.locked_shares=np.zeros(self.N,dtype=np.int64)
@@ -70,6 +83,19 @@ class ASharePortfolioEnv:
         if a.sum()<=1e-12: a[-1]=1.0
         a/=a.sum()
         stock=a[:-1]
+        # With a one-stock mandate, the action is categorical (one stock or cash),
+        # not a fractional 292-way softmax allocation. Convert the selected stock
+        # to the configured maximum exposure so probability dilution cannot leave
+        # the account accidentally almost entirely in cash.
+        if self.max_positions == 1:
+            selected = int(np.argmax(a))
+            projected = np.zeros(self.N + 1, dtype=np.float64)
+            if selected < self.N:
+                projected[selected] = min(self.max_weight, 1.0)
+                projected[-1] = 1.0 - projected[selected]
+            else:
+                projected[-1] = 1.0
+            return projected
         if self.max_positions>0 and np.count_nonzero(stock>1e-8)>self.max_positions:
             keep=np.argsort(stock)[-self.max_positions:]
             mask=np.zeros(self.N); mask[keep]=1.0; stock*=mask

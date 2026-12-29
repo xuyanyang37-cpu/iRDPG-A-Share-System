@@ -1,0 +1,106 @@
+name: iRDPG 291 Single-Stock Reinforcement Learning
+
+on:
+  push:
+    branches: [feature/android-single-stock-model-v1]
+    paths:
+      - "examples/train_291_single_stock_irdpg.py"
+      - "src/irdpg/rl/**"
+      - "src/irdpg/env/**"
+      - "src/irdpg/experts/**"
+      - "tests/**"
+      - ".github/workflows/train-291-single-stock-irdpg.yml"
+  workflow_dispatch:
+    inputs:
+      episodes:
+        description: "RL rollout episodes"
+        required: true
+        default: "100"
+        type: string
+      demo_episodes:
+        description: "Expert demonstration episodes"
+        required: true
+        default: "12"
+        type: string
+      device:
+        description: "auto uses CUDA when the runner has a GPU, otherwise CPU"
+        required: true
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - cuda
+          - cpu
+
+permissions:
+  contents: read
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install training dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install numpy pandas pyyaml pytest
+          pip install torch
+
+      - name: Run code and unit tests
+        run: |
+          python -m compileall -q src examples tests
+          pytest -q
+
+      - name: Download and verify 291-stock data-v1
+        run: |
+          mkdir -p data
+          curl -fL --retry 5 --retry-delay 3 \
+            https://github.com/xuyanyang37-cpu/iRDPG-A-Share-System/releases/download/data-v1/panel.npz \
+            -o data/panel.npz
+          echo "984ea06047243ff1933ed5ac47861179749212c2f708f9694cb75fb15806c1f5  data/panel.npz" | sha256sum --check
+
+      - name: Show compute device
+        run: |
+          python - <<'PY'
+          import torch
+          print("torch:", torch.__version__)
+          print("CUDA available:", torch.cuda.is_available())
+          if torch.cuda.is_available():
+              print("GPU:", torch.cuda.get_device_name(0))
+          PY
+
+      - name: Run recurrent iRDPG training and out-of-sample evaluation
+        env:
+          OMP_NUM_THREADS: "2"
+          MKL_NUM_THREADS: "2"
+        run: |
+          python examples/train_291_single_stock_irdpg.py \
+            --data data/panel.npz \
+            --episodes "${{ inputs.episodes || '100' }}" \
+            --demo-episodes "${{ inputs.demo_episodes || '12' }}" \
+            --pretrain-updates 30 \
+            --updates-per-episode 2 \
+            --batch-size 2 \
+            --sequence-length 64 \
+            --episode-length 128 \
+            --hidden-dim 1024 \
+            --num-layers 4 \
+            --device "${{ inputs.device || 'auto' }}" \
+            --output-dir artifacts/irdpg-single-stock
+
+      - name: Upload trained model and report
+        uses: actions/upload-artifact@v4
+        with:
+          name: iRDPG-291-single-stock-4x1024
+          path: artifacts/irdpg-single-stock/
+          if-no-files-found: error
+          retention-days: 90

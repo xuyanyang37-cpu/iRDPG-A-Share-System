@@ -40,8 +40,9 @@ def dual_thrust_signals(frame, lookback=20, k1=0.5, k2=0.5):
                     position=1
                 elif position==1 and hit_sell:
                     position=0
+            strength=(float(row["close"])/float(row["open"])-1.0) if float(row["open"])>0 else 0.0
             rows.append({"date":row["date"],"symbol":symbol,"expert_position":position,
-                         "buy_line":buy,"sell_line":sell})
+                         "buy_line":buy,"sell_line":sell,"signal_strength":strength})
         signals.extend(rows)
     return pd.DataFrame(signals).sort_values(["date","symbol"]).reset_index(drop=True)
 
@@ -54,7 +55,9 @@ def build_dual_thrust_expert_weights(frame, lookback=20, k1=0.5, k2=0.5,
     weights[:,-1]=1.0
     for ti,date in enumerate(dates):
         day=sig[sig.date==date]
-        active=day[day.expert_position>0]["symbol"].tolist()[:max_positions]
+        active=(day[day.expert_position>0]
+                .sort_values("signal_strength",ascending=False)["symbol"]
+                .tolist()[:max_positions])
         if active:
             w=min(float(max_weight),1.0/len(active))
             weights[ti,:-1]=0.0

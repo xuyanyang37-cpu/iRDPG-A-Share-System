@@ -138,6 +138,13 @@ class IRDPGAgent:
         self.ou_state.fill(0.0)
         self.rnn_hidden = None
 
+    @staticmethod
+    def _straight_through_categorical(probabilities):
+        """Hard one-hot action in the forward pass, softmax gradient backward."""
+        indices = probabilities.argmax(dim=-1)
+        hard = F.one_hot(indices, num_classes=probabilities.shape[-1]).to(probabilities.dtype)
+        return hard - probabilities.detach() + probabilities
+
     @torch.no_grad()
     def act(self, obs, prev_action=None, explore=False):
         x = np.asarray(obs, dtype=np.float32)
@@ -148,19 +155,28 @@ class IRDPGAgent:
         else:
             raise ValueError("观测必须为 [特征] 或 [序列,特征]")
         tensor = torch.as_tensor(x, dtype=torch.float32, device=self.device)
+        was_training = self.rnn.training or self.actor.training
+        self.rnn.eval()
+        self.actor.eval()
         _, self.rnn_hidden = self.rnn(tensor, self.rnn_hidden)
         self.rnn_hidden = self.rnn_hidden.detach()
         action = self.actor(self.rnn_hidden[-1])[0].cpu().numpy()
+        if was_training:
+            self.rnn.train()
+            self.actor.train()
         if explore:
             self.ou_state += (
                 self.cfg.ou_theta * (-self.ou_state)
                 + self.cfg.ou_sigma * np.random.randn(self.cfg.action_dim)
             ).astype(np.float32)
-            noisy = action + self.ou_state
-            noisy -= noisy.max()
-            noisy = np.exp(noisy)
-            action = noisy / max(float(noisy.sum()), 1e-12)
-        return action.astype(np.float32)
+            # Explore in logit space, then execute one categorical decision.
+            scores = np.log(np.clip(action, 1e-12, 1.0)) + self.ou_state
+        else:
+            scores = action
+        selected = int(np.argmax(scores))
+        hard_action = np.zeros(self.cfg.action_dim, dtype=np.float32)
+        hard_action[selected] = 1.0
+        return hard_action
 
     def _soft_update(self, source, target):
         with torch.no_grad():
@@ -218,16 +234,28 @@ class IRDPGAgent:
         R, D, M = tensor(rewards), tensor(dones), tensor(mask)
         W = tensor(np.asarray(weights)[sample_positions]).view(batch, 1, 1)
 
-        # Each replay transition carries a fixed 15-bar observation window,
-        # matching the reference's sequence input. Hidden state starts at zero
-        # for each sampled window during optimization.
+        # Preserve episode order for recurrent learning. The A-share environment
+        # emits one state vector per trading day, so the GRU must scan [B,T,D]
+        # rather than resetting its hidden state for every transition. Legacy
+        # window observations [B,T,W,F] remain supported as a compatibility path.
         flat_o = O.reshape(batch * steps, window, feature_dim)
         flat_n = N.reshape(batch * steps, window, feature_dim)
-        current_sequence, current_hidden = self.rnn(flat_o)
-        current_features = current_hidden[-1].reshape(batch, steps, self.cfg.hidden_dim)
+        if window == 1:
+            current_sequence, _ = self.rnn(O.squeeze(2))
+            current_features = current_sequence
+            with torch.no_grad():
+                # Include the first current observation so each target hidden
+                # state contains the complete preceding episode history.
+                target_input = torch.cat((O.squeeze(2)[:, :1, :], N.squeeze(2)), dim=1)
+                target_sequence, _ = self.rnn_target(target_input)
+                next_features = target_sequence[:, 1:, :]
+        else:
+            _, current_hidden = self.rnn(flat_o)
+            current_features = current_hidden[-1].reshape(batch, steps, self.cfg.hidden_dim)
+            with torch.no_grad():
+                _, next_hidden = self.rnn_target(flat_n)
+                next_features = next_hidden[-1].reshape(batch, steps, self.cfg.hidden_dim)
         with torch.no_grad():
-            _, next_hidden = self.rnn_target(flat_n)
-            next_features = next_hidden[-1].reshape(batch, steps, self.cfg.hidden_dim)
             next_actions = self.actor_target(next_features)
             next_q = self.critic_target(next_features, next_actions)
             target_q = R + self.cfg.gamma * (1.0 - D) * next_q
@@ -248,18 +276,26 @@ class IRDPGAgent:
         actor_loss_value = 0.0
         bc_value = 0.0
         if self.update_steps % self.cfg.actor_update_freq == 0:
-            # Recompute the shared encoder graph: in the reference implementation
-            # the actor objective also updates the recurrent representation.
-            _, actor_hidden = self.rnn(flat_o)
-            actor_features = actor_hidden[-1].reshape(batch, steps, self.cfg.hidden_dim)
-            policy_actions = self.actor(actor_features)
+            # Recompute the full episode sequence so actor gradients train
+            # temporal dependencies in the GRU, not isolated one-step states.
+            if window == 1:
+                actor_sequence, _ = self.rnn(O.squeeze(2))
+                actor_features = actor_sequence
+            else:
+                _, actor_hidden = self.rnn(flat_o)
+                actor_features = actor_hidden[-1].reshape(batch, steps, self.cfg.hidden_dim)
+            policy_probabilities = self.actor(actor_features)
+            # The critic sees the same hard categorical action that the
+            # environment executes; straight-through gradients train the actor.
+            policy_actions = self._straight_through_categorical(policy_probabilities)
             q_policy = self.critic(actor_features, policy_actions)
             q_behavior = self.critic(actor_features, A)
             q_expert = self.critic(actor_features, E)
             policy_loss = -(q_policy * M).sum() / M.sum().clamp_min(1.0)
             total_loss = policy_loss
             if self.cfg.behavior_cloning and M.sum().item() > 0:
-                raw_bc = ((policy_actions - E) ** 2).sum(dim=-1, keepdim=True)
+                # Imitation loss uses probabilities for a stable differentiable target.
+                raw_bc = ((policy_probabilities - E) ** 2).sum(dim=-1, keepdim=True)
                 bc_mask = M
                 if self.cfg.q_filter:
                     # Reference Q-filter compares expert Q against replay-action Q.
